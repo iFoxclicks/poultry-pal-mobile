@@ -1,0 +1,448 @@
+--- a/lib/models/driver_purchase_models.dart
++++ b/lib/models/driver_purchase_models.dart
+@@ -15,6 +15,20 @@
+       .toList();
+ }
+ 
++/// One "set" of boxes that all hold the same number of birds (e.g. 122 boxes x 9 birds).
++class BoxSet {
++  final double boxes;
++  final double perBox;
++  const BoxSet({this.boxes = 0, this.perBox = 0});
++
++  double get birds => boxes * perBox;
++
++  factory BoxSet.fromJson(Map<String, dynamic> j) =>
++      BoxSet(boxes: asDouble(j['boxes']), perBox: asDouble(j['perBox']));
++
++  Map<String, dynamic> toJson() => {'boxes': boxes, 'perBox': perBox};
++}
++
+ class DriverDraftItem {
+   final String itemName;
+   final String size;
+@@ -24,6 +38,7 @@
+   final double emptyWeight;
+   final double noOfTare;
+   final List<String> slipIds; // Weight slip IDs for this item
++  final List<BoxSet> sets; // boxes x birds-per-box lines
+ 
+   const DriverDraftItem({
+     required this.itemName,
+@@ -34,6 +49,7 @@
+     this.emptyWeight = 0,
+     this.noOfTare = 0,
+     this.slipIds = const [],
++    this.sets = const [],
+   });
+ 
+   factory DriverDraftItem.fromJson(Map<String, dynamic> j) => DriverDraftItem(
+@@ -44,6 +60,12 @@
+         loadWeight: asDouble(j['loadWeight']),
+         emptyWeight: asDouble(j['emptyWeight']),
+         noOfTare: asDouble(j['noOfTare']),
++        sets: j['sets'] is List
++            ? (j['sets'] as List)
++                .whereType<Map<String, dynamic>>()
++                .map(BoxSet.fromJson)
++                .toList()
++            : const [],
+         slipIds: j['slipIds'] is List
+             ? (j['slipIds'] as List).map((e) => e.toString()).toList()
+             : const [],
+@@ -57,6 +79,7 @@
+         if (loadWeight > 0) 'loadWeight': loadWeight,
+         if (emptyWeight > 0) 'emptyWeight': emptyWeight,
+         if (noOfTare > 0) 'noOfTare': noOfTare,
++        if (sets.isNotEmpty) 'sets': sets.map((s) => s.toJson()).toList(),
+         if (slipIds.isNotEmpty) 'slipIds': slipIds,
+       };
+ }
+@@ -90,6 +113,8 @@
+   final String billNo; // the farm's / vendor's own bill number
+   final String farm;
+   final String supervisor;
++  final String farmTimeIn; // "HH:mm"
++  final String farmTimeOut; // "HH:mm"
+   final String branchName;
+   final String vehicleNo;
+   final String driverName;
+@@ -133,6 +158,8 @@
+     this.billNo = '',
+     this.farm = '',
+     this.supervisor = '',
++    this.farmTimeIn = '',
++    this.farmTimeOut = '',
+     this.branchName = '',
+     this.vehicleNo = '',
+     this.driverName = '',
+@@ -182,6 +209,8 @@
+       billNo: asString(j['billNo']),
+       farm: asString(j['farm']),
+       supervisor: asString(j['supervisor']),
++      farmTimeIn: asString(j['farmTimeIn']),
++      farmTimeOut: asString(j['farmTimeOut']),
+       branchName: asString(j['branchName']),
+       vehicleNo: asString(j['vehicleNo']),
+       driverName: asString(j['driverName']),
+--- a/lib/screens/driver/driver_purchase_screen.dart
++++ b/lib/screens/driver/driver_purchase_screen.dart
+@@ -14,6 +14,7 @@
+ import '../../services/driver_slip_service.dart';
+ import '../../services/offline_queue.dart';
+ import '../auth/login_screen.dart';
++import 'driver_purchase_view.dart';
+ 
+ String _iso(DateTime d) =>
+     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+@@ -317,7 +318,11 @@
+   Widget _tile(DriverDraft e) {
+     final p = _pill(e);
+     final itemNames = e.items.map((i) => i.itemName).toSet().join(', ');
+-    return Container(
++    return GestureDetector(
++      behavior: HitTestBehavior.opaque,
++      onTap: () => Navigator.of(context).push(
++          MaterialPageRoute(builder: (_) => DriverPurchaseViewPage(draft: e))),
++      child: Container(
+       margin: const EdgeInsets.only(bottom: 10),
+       decoration: BoxDecoration(
+         color: Colors.white,
+@@ -412,6 +417,7 @@
+             _rejectBanner(e.rejectReason),
+         ],
+       ),
++      ),
+     );
+   }
+ 
+@@ -558,6 +564,8 @@
+   final load = TextEditingController();
+   final empty = TextEditingController();
+   final box = TextEditingController();
++  final List<_SetRow> sets = []; // boxes x birds-per-box lines
++  bool legacy = false; // old entry that only has totals
+   final List<Uint8List> slips = [];
+   final List<String> savedSlipIds = [];
+ 
+@@ -569,6 +577,31 @@
+     load.dispose();
+     empty.dispose();
+     box.dispose();
++    for (final s in sets) {
++      s.dispose();
++    }
++  }
++
++  bool get hasSets => sets.any(
++      (s) => s.boxes.text.trim().isNotEmpty || s.perBox.text.trim().isNotEmpty);
++
++  List<BoxSet> get setModels => [
++        for (final s in sets)
++          if (s.b > 0 && s.p > 0) BoxSet(boxes: s.b, perBox: s.p),
++      ];
++}
++
++/// One line: [boxes] x [birds in each box] = birds
++class _SetRow {
++  final boxes = TextEditingController();
++  final perBox = TextEditingController();
++  double get b => double.tryParse(boxes.text.trim()) ?? 0;
++  double get p => double.tryParse(perBox.text.trim()) ?? 0;
++  double get birds => b * p;
++
++  void dispose() {
++    boxes.dispose();
++    perBox.dispose();
+   }
+ }
+ 
+@@ -691,6 +724,8 @@
+   Uint8List? _odoStart;
+   Uint8List? _odoEnd;
+   final _paidFarm = TextEditingController();
++  TimeOfDay? _farmIn;
++  TimeOfDay? _farmOut;
+   final List<_DLine> _lines = [_DLine()];
+   final List<_XRow> _expenses = [];
+   bool _saving = false;
+@@ -745,6 +780,8 @@
+     _toKm.text = _blank0(x.toKm);
+     _notes.text = x.notes;
+     _paidFarm.text = _blank0(x.paidToFarm);
++    _farmIn = parseClock(x.farmTimeIn);
++    _farmOut = parseClock(x.farmTimeOut);
+     for (final l in _lines) {
+       l.dispose();
+     }
+@@ -760,6 +797,13 @@
+             ..load.text = _blank0(it.loadWeight)
+             ..empty.text = _blank0(it.emptyWeight)
+             ..box.text = _blank0(it.noOfTare)
++            ..legacy = it.sets.isEmpty && (it.noOfTare > 0 || it.birds > 0)
++            ..sets.addAll([
++              for (final s in it.sets)
++                _SetRow()
++                  ..boxes.text = _blank0(s.boxes)
++                  ..perBox.text = _blank0(s.perBox),
++            ])
+             ..savedSlipIds.addAll(it.slipIds),
+       ]);
+     if (_lines.isEmpty) _lines.add(_DLine());
+@@ -815,6 +859,169 @@
+     setState(() {});
+   }
+ 
++  /// Boxes x birds-per-box lines -> total boxes + total birds.
++  void _recalcSets(_DLine l) {
++    if (!l.hasSets) {
++      if (!l.legacy) {
++        l.box.clear();
++        l.birds.clear();
++      }
++      setState(() {});
++      return;
++    }
++    final boxes = l.sets.fold(0.0, (s, r) => s + r.b);
++    final birds = l.sets.fold(0.0, (s, r) => s + r.birds);
++    l.box.text = _blank0(boxes);
++    l.birds.text = _blank0(birds);
++    setState(() {});
++  }
++
++  Future<void> _pickTime(bool isIn) async {
++    final t = await showTimePicker(
++      context: context,
++      initialTime: (isIn ? _farmIn : _farmOut) ?? TimeOfDay.now(),
++    );
++    if (t == null) return;
++    setState(() {
++      if (isIn) {
++        _farmIn = t;
++      } else {
++        _farmOut = t;
++      }
++    });
++  }
++
++  Widget _bigNum(TextEditingController c, String label,
++          {void Function(String)? onChanged}) =>
++      TextField(
++        controller: c,
++        onChanged: onChanged,
++        textAlign: TextAlign.center,
++        keyboardType: TextInputType.number,
++        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
++        decoration: InputDecoration(
++          labelText: label,
++          contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 14),
++        ),
++      );
++
++  Widget _timeBtn(String label, TimeOfDay? t, VoidCallback onTap) => Expanded(
++        child: InkWell(
++          onTap: onTap,
++          borderRadius: BorderRadius.circular(AppRadius.md),
++          child: Container(
++            padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
++            decoration: BoxDecoration(
++              color: t == null ? AppColors.bgPage : AppColors.primaryLight,
++              borderRadius: BorderRadius.circular(AppRadius.md),
++              border: Border.all(
++                  color: t == null ? AppColors.border : AppColors.primary),
++            ),
++            child: Column(children: [
++              Text(label,
++                  textAlign: TextAlign.center,
++                  style: const TextStyle(
++                      fontSize: 12.5, color: AppColors.textSecondary)),
++              const SizedBox(height: 6),
++              Text(t == null ? 'Tap to set' : clock12(clockToStr(t)),
++                  style: TextStyle(
++                      fontSize: 20,
++                      fontWeight: FontWeight.w800,
++                      color: t == null ? AppColors.textMuted : AppColors.primary)),
++            ]),
++          ),
++        ),
++      );
++
++  Widget _setsBlock(_DLine l) {
++    if (l.sets.isEmpty) l.sets.add(_SetRow());
++    return Container(
++      padding: const EdgeInsets.all(10),
++      decoration: BoxDecoration(
++        color: AppColors.bgPage,
++        borderRadius: BorderRadius.circular(AppRadius.md),
++      ),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          const Text('Boxes & birds  ·  பெட்டி & கோழி',
++              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
++          const SizedBox(height: 2),
++          const Text(
++              'Same birds in every box? Fill one line.\nDifferent counts? Add another line.',
++              style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
++          const SizedBox(height: 10),
++          for (var s = 0; s < l.sets.length; s++)
++            Padding(
++              padding: const EdgeInsets.only(bottom: 8),
++              child: Row(children: [
++                Expanded(
++                    child: _bigNum(l.sets[s].boxes, 'Boxes',
++                        onChanged: (_) => _recalcSets(l))),
++                const Padding(
++                  padding: EdgeInsets.symmetric(horizontal: 5),
++                  child: Text('×',
++                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
++                ),
++                Expanded(
++                    child: _bigNum(l.sets[s].perBox, 'Birds/box',
++                        onChanged: (_) => _recalcSets(l))),
++                const Padding(
++                  padding: EdgeInsets.symmetric(horizontal: 5),
++                  child: Text('=',
++                      style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
++                ),
++                SizedBox(
++                  width: 52,
++                  child: Text(l.sets[s].birds > 0 ? _qty(l.sets[s].birds) : '—',
++                      textAlign: TextAlign.center,
++                      style: const TextStyle(
++                          fontSize: 18,
++                          fontWeight: FontWeight.w800,
++                          color: AppColors.primary)),
++                ),
++                if (l.sets.length > 1)
++                  IconButton(
++                    visualDensity: VisualDensity.compact,
++                    padding: EdgeInsets.zero,
++                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
++                    icon: const Icon(Icons.close_rounded,
++                        color: AppColors.danger, size: 20),
++                    onPressed: () {
++                      final removed = l.sets.removeAt(s);
++                      _recalcSets(l);
++                      WidgetsBinding.instance
++                          .addPostFrameCallback((_) => removed.dispose());
++                    },
++                  ),
++              ]),
++            ),
++          OutlinedButton.icon(
++            onPressed: () => setState(() => l.sets.add(_SetRow())),
++            icon: const Icon(Icons.add_rounded),
++            label: const Text('Add another line'),
++            style: OutlinedButton.styleFrom(
++              minimumSize: const Size.fromHeight(44),
++              shape: RoundedRectangleBorder(
++                  borderRadius: BorderRadius.circular(AppRadius.md)),
++            ),
++          ),
++        ],
++      ),
++    );
++  }
++
++  Widget _lineSummary(_DLine l) {
++    final boxes = l._v(l.box), birds = l._v(l.birds), kg = l._v(l.kg);
++    final avg = birds > 0 && kg > 0 ? kg / birds : 0.0;
++    return Wrap(spacing: 8, runSpacing: 8, children: [
++      _totalChip(Icons.inventory_2_outlined, '${_qty(boxes)} boxes'),
++      _totalChip(Icons.egg_alt_outlined, '${_qty(birds)} birds'),
++      if (avg > 0)
++        _totalChip(Icons.scale_outlined, 'Avg ${avg.toStringAsFixed(3)} kg'),
++    ]);
++  }
++
+   Future<void> _addSlipPhoto(_DLine l) async {
+     try {
+       final f = await ImagePicker().pickImage(
+@@ -1041,6 +1248,8 @@
+                   ],
+                 ),
+                 const SizedBox(height: 10),
++                _setsBlock(l),
++                const SizedBox(height: 10),
+                 Row(children: [
+                   Expanded(
+                       child: _num(l.load, 'Load wt (kg)',
+@@ -1053,19 +1262,23 @@
+                           onChanged: (_) => _recalcKg(l))),
+                 ]),
+                 const SizedBox(height: 10),
+-                Row(children: [
+-                  Expanded(
+-                      child: _num(l.box, 'No. of box',
+-                          icon: Icons.inventory_2_outlined)),
+-                  const SizedBox(width: 10),
+-                  Expanded(
+-                      child: _num(l.birds, 'No. of birds',
+-                          icon: Icons.egg_alt_outlined)),
+-                ]),
++                // Old entries (no box lines) keep the two manual boxes.
++                if (l.legacy && !l.hasSets)
++                  Row(children: [
++                    Expanded(
++                        child: _num(l.box, 'No. of box',
++                            icon: Icons.inventory_2_outlined)),
++                    const SizedBox(width: 10),
++                    Expanded(
++                        child: _num(l.birds, 'No. of birds',
++                            icon: Icons.egg_alt_outlined)),
++                  ])
++                else
++                  _lineSummary(l),
+                 const SizedBox(height: 10),
+                 Row(children: [
+                   Expanded(
+-                    child: _num(l.kg, 'Live weight (kg)', icon: Icons.scale_outlined),
++                    child: _num(l.kg, 'Net weight (kg)', icon: Icons.scale_outlined),
+                   ),
+                   const SizedBox(width: 10),
+                   Expanded(
+@@ -1250,6 +1463,8 @@
+       'toKm': double.tryParse(_toKm.text.trim()) ?? 0,
+       'notes': _notes.text.trim(),
+       'paidToFarm': double.tryParse(_paidFarm.text.trim()) ?? 0,
++      'farmTimeIn': clockToStr(_farmIn),
++      'farmTimeOut': clockToStr(_farmOut),
+       'expenses': [
+         for (final x in _expenses.where((x) => x.amt > 0))
+           DriverTripExpense(head: x.head.text.trim(), amount: x.amt).toJson(),
+@@ -1264,6 +1479,7 @@
+             loadWeight: l._v(l.load),
+             emptyWeight: l._v(l.empty),
+             noOfTare: l._v(l.box),
++            sets: l.setModels,
+             slipIds: l.savedSlipIds,
+           ).toJson(),
+       ],
+@@ -1312,6 +1528,7 @@
+           loadWeight: l._v(l.load),
+           emptyWeight: l._v(l.empty),
+           noOfTare: l._v(l.box),
++            sets: l.setModels,
+           slipIds: [...l.savedSlipIds, ...slipIds],
+         ).toJson());
+       }
+@@ -1429,6 +1646,18 @@
+             ],
+           ),
+ 
++          _sectionCard(
++            title: 'Farm time  ·  பண்ணை நேரம்',
++            icon: Icons.schedule_rounded,
++            children: [
++              Row(children: [
++                _timeBtn('Reached farm\n(farm in)', _farmIn, () => _pickTime(true)),
++                const SizedBox(width: 10),
++                _timeBtn('Left farm\n(farm out)', _farmOut, () => _pickTime(false)),
++              ]),
++            ],
++          ),
++
+           _sectionCard(
+             title: 'Farm & route',
+             icon: Icons.place_outlined,

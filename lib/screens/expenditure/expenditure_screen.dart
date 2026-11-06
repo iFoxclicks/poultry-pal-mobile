@@ -1,0 +1,1873 @@
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import '../../models/driver_expense_models.dart';
+import '../../models/models.dart';
+import '../../services/auth_provider.dart';
+import '../../services/data_services.dart';
+import '../../services/driver_expense_service.dart';
+import '../../services/push_notification_service.dart';
+import '../purchase/driver_expense_entries_screen.dart';
+import '../../services/expenditure_export_service.dart';
+import '../../theme.dart';
+import '../../utils/parsing.dart';
+import '../../widgets/common.dart';
+
+/// Mobile version of the web Expenditure page: totals, date / head / type
+/// filters, group-by-date, and add / edit / delete of expense entries.
+class ExpenditureScreen extends StatefulWidget {
+  const ExpenditureScreen({super.key});
+
+  @override
+  State<ExpenditureScreen> createState() => _ExpenditureScreenState();
+}
+
+class _ExpenditureScreenState extends State<ExpenditureScreen> {
+  static const _pageSize = 20;
+  static const _groupPageSize = 10;
+
+  List<Expenditure> _expenses = [];
+  List<String> _heads = [];
+  List<String> _vendors = [];
+  List<Account> _accounts = [];
+
+  bool _loading = true;
+  String? _error;
+  int _requestId = 0;
+
+  // Filters
+  String? _fromDate; // yyyy-MM-dd (inclusive)
+  String? _toDate; // yyyy-MM-dd (inclusive)
+  bool _exporting = false;
+  String _headFilter = 'all';
+  String _typeFilter = 'all'; // all | retail | wholesale (admin only)
+  String _query = '';
+
+  // View
+  bool _groupByDate = false;
+  final Set<String> _expanded = {};
+  int _visible = _pageSize;
+
+  AppUser? get _user => context.read<AuthProvider>().user;
+  bool get _isAdmin => _user?.isAdmin ?? false;
+
+  @override
+  void initState() {
+    super.initState();
+    PushNotificationService.messageTick.addListener(_loadDriverCount);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    PushNotificationService.messageTick.removeListener(_loadDriverCount);
+    super.dispose();
+  }
+
+  // ── Driver expenses (reported by drivers, for the wholesale accountant) ──
+  int _driverPending = 0;
+
+  /// Accepted driver expenses. They carry the receipt photos and are linked to
+  /// an expenditure row by bill no / expenditure id (same as the web page).
+  List<DriverExpense> _driverDrafts = [];
+
+  bool get _showDriverExpenses =>
+      (_user?.isAccountant ?? false) || (_isAdmin && _typeFilter != 'retail');
+
+  // ── Receipt linking (mirrors web: receiptIdsOf / getLinkedDrafts) ──
+  List<String> _receiptIdsOf(DriverExpense d) =>
+      d.receiptIds.where((s) => s.isNotEmpty).toList();
+
+  /// Drafts linked to an expenditure row, matched by bill no.
+  ///
+  /// NOTE: if you add a `resultId` field to `DriverExpense` (and parse it in
+  /// `fromJson`), the id-based fallback below can be restored:
+  ///   for (final d in _driverDrafts) {
+  ///     if (d.resultId != null && d.resultId == e.id && seen.add(d.id)) {
+  ///       out.add(d);
+  ///     }
+  ///   }
+  List<DriverExpense> _linkedDrafts(Expenditure e) {
+    final out = <DriverExpense>[];
+    final seen = <String>{};
+    if (e.billNo.isNotEmpty) {
+      for (final d in _driverDrafts) {
+        if (d.resultBillNo == e.billNo && seen.add(d.id)) out.add(d);
+      }
+    }
+    return out;
+  }
+
+  bool _hasReceipts(Expenditure e) =>
+      _linkedDrafts(e).any((d) => _receiptIdsOf(d).isNotEmpty);
+
+  Future<void> _loadDriverCount() async {
+    if (!_showDriverExpenses) return;
+    try {
+      final l = await DriverExpenseService.loadForReview(status: 'pending');
+      if (mounted) setState(() => _driverPending = l.length);
+    } catch (_) {}
+  }
+
+  Future<void> _openDriverExpenses() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => DriverExpenseEntriesScreen(
+        addTarget: 'expenditure',
+        onAdd: _addDriverExpenses,
+      ),
+    ));
+    if (!mounted) return;
+    _loadDriverCount();
+    _load();
+  }
+
+  // Each driver expense opens the normal New Expense form, pre-filled (as the web
+  // bell does). Saving creates a wholesale expenditure entry and closes the driver
+  // expense; backing out of the form leaves it pending.
+  Future<void> _addDriverExpenses(List<DriverExpense> list) async {
+    List<DriverExpense> pending;
+    try {
+      final fresh = await DriverExpenseService.loadForReview(status: 'pending');
+      final ids = fresh.map((e) => e.id).toSet();
+      pending = list.where((e) => ids.contains(e.id)).toList();
+    } catch (_) {
+      pending = list;
+    }
+    if (pending.isEmpty) {
+      _toast('These driver expenses are no longer pending');
+      return;
+    }
+    var added = 0;
+    for (final x in pending) {
+      if (!mounted) return;
+      final result = await Navigator.of(context).push<Map<String, dynamic>>(
+        MaterialPageRoute(
+          builder: (_) => ExpenseFormPage(
+            heads: _heads,
+            vendors: _vendors,
+            accounts: _accounts,
+            isAdmin: _isAdmin,
+            defaultWholesale: true,
+            driverExpense: x,
+          ),
+        ),
+      );
+      if (result == null) break; // backed out -> stays pending
+      try {
+        final saved = await ExpenditureService.createWithId(
+          date: result['date'],
+          head: result['head'],
+          amount: result['amount'],
+          accountId: result['accountId'],
+          vendor: result['vendor'],
+          notes: result['notes'],
+          isWholesale: true,
+        );
+        try {
+          await DriverExpenseService.markAdded(x.id,
+              resultId: saved.id, billNo: saved.billNo);
+        } catch (_) {
+          _toast('Saved, but the driver expense could not be marked added');
+        }
+        added++;
+      } catch (e) {
+        _toast('Save failed: $e');
+        break;
+      }
+    }
+    if (added > 0) {
+      _toast('Added $added driver expense${added > 1 ? 's' : ''} to expenditure');
+    }
+  }
+
+  Future<void> _load() async {
+    _loadDriverCount();
+    final id = ++_requestId;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final results = await Future.wait([
+        ExpenditureService.getAll(),
+        AccountService.getAccounts(),
+        // Accepted driver expenses (for receipt photos). Non-fatal if it fails.
+        DriverExpenseService.loadForReview(status: 'added')
+            .catchError((_) => <DriverExpense>[]),
+      ]);
+      if (!mounted || id != _requestId) return;
+      final bundle = results[0] as ExpenditureBundle;
+      setState(() {
+        _expenses = bundle.expenses;
+        _heads = bundle.heads;
+        _vendors = bundle.vendors;
+        _accounts = results[1] as List<Account>;
+        _driverDrafts = results[2] as List<DriverExpense>;
+      });
+    } catch (e) {
+      if (mounted && id == _requestId) {
+        setState(() => _error = 'Could not load expenditure');
+      }
+    } finally {
+      if (mounted && id == _requestId) setState(() => _loading = false);
+    }
+  }
+
+  // ── Formatting helpers ─────────────────────────────────────────
+  String _money(double v) {
+    final hasFraction = (v - v.roundToDouble()).abs() > 0.004;
+    return NumberFormat.currency(
+      locale: 'en_IN',
+      symbol: '₹',
+      decimalDigits: hasFraction ? 2 : 0,
+    ).format(v);
+  }
+
+  static String _iso(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _display(String isoDay) {
+    final d = parseAppDate(isoDay);
+    if (d == null) return isoDay;
+    return DateFormat('dd-MM-yyyy').format(d);
+  }
+
+  String get _today => _iso(DateTime.now());
+
+  // ── Derived data ───────────────────────────────────────────────
+  List<Expenditure> get _forDate => (_fromDate == null && _toDate == null)
+      ? _expenses
+      : _expenses.where((e) {
+          final d = e.dayKey; // yyyy-MM-dd, so string compare is date compare
+          if (_fromDate != null && d.compareTo(_fromDate!) < 0) return false;
+          if (_toDate != null && d.compareTo(_toDate!) > 0) return false;
+          return true;
+        }).toList();
+
+  List<Expenditure> get _filtered {
+    final q = _query.trim().toLowerCase();
+    return _forDate.where((e) {
+      if (_headFilter != 'all' && e.head != _headFilter) return false;
+      if (_isAdmin) {
+        if (_typeFilter == 'wholesale' && !e.isWholesale) return false;
+        if (_typeFilter == 'retail' && e.isWholesale) return false;
+      }
+      if (q.isNotEmpty &&
+          !matchesQuery(q, [e.head, e.vendor, e.billNo, e.notes, e.mode])) {
+        return false;
+      }
+      return true;
+    }).toList();
+  }
+
+  double _sum(Iterable<Expenditure> list) =>
+      list.fold<double>(0, (s, e) => s + e.amount);
+
+  bool get _hasFilters =>
+      _fromDate != null ||
+      _toDate != null ||
+      _headFilter != 'all' ||
+      _typeFilter != 'all' ||
+      _query.trim().isNotEmpty;
+
+  void _resetPaging() {
+    _visible = _groupByDate ? _groupPageSize : _pageSize;
+    _expanded.clear();
+  }
+
+  void _clearFilters() {
+    setState(() {
+      _fromDate = null;
+      _toDate = null;
+      _headFilter = 'all';
+      _typeFilter = 'all';
+      _query = '';
+      _resetPaging();
+    });
+  }
+
+  // ── Date range filter ──────────────────────────────────────────
+  Future<void> _pickFrom() async {
+    final initial = parseAppDate(_fromDate ?? _toDate ?? _today) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      helpText: 'From date',
+    );
+    if (picked == null) return;
+    setState(() {
+      _fromDate = _iso(picked);
+      // keep the range valid
+      if (_toDate != null && _toDate!.compareTo(_fromDate!) < 0) _toDate = _fromDate;
+      _resetPaging();
+    });
+  }
+
+  Future<void> _pickTo() async {
+    final initial = parseAppDate(_toDate ?? _fromDate ?? _today) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+      helpText: 'To date',
+    );
+    if (picked == null) return;
+    setState(() {
+      _toDate = _iso(picked);
+      if (_fromDate != null && _fromDate!.compareTo(_toDate!) > 0) _fromDate = _toDate;
+      _resetPaging();
+    });
+  }
+
+  String get _rangeLabel {
+    if (_fromDate != null && _toDate != null) {
+      return _fromDate == _toDate
+          ? _display(_fromDate!)
+          : '${_display(_fromDate!)} to ${_display(_toDate!)}';
+    }
+    if (_fromDate != null) return 'from ${_display(_fromDate!)}';
+    if (_toDate != null) return 'up to ${_display(_toDate!)}';
+    return '';
+  }
+
+  // ── Excel export (exports exactly what the filters currently show) ──
+  Future<void> _export({bool share = false}) async {
+    final rows = _filtered;
+    if (rows.isEmpty) {
+      _toast('No expenses to export');
+      return;
+    }
+    final parts = <String>[];
+    if (_fromDate != null || _toDate != null) parts.add('Date: $_rangeLabel');
+    if (_headFilter != 'all') parts.add('Head: $_headFilter');
+    if (_isAdmin && _typeFilter != 'all') parts.add('Type: $_typeFilter');
+    if (_query.trim().isNotEmpty) parts.add('Search: ${_query.trim()}');
+    if (parts.isEmpty) parts.add('All records');
+
+    setState(() => _exporting = true);
+    try {
+      final done = await ExpenditureExportService.exportAndShare(
+        rows,
+        filterSummary: parts.join('  •  '),
+        share: share,
+      );
+      if (done && !share) _toast('Saved to Downloads');
+    } catch (e) {
+      _toast('Export failed: $e');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  // ── Add / edit / delete ────────────────────────────────────────
+  Future<void> _openForm({Expenditure? editing}) async {
+    final user = _user;
+    final result = await Navigator.of(context).push<Map<String, dynamic>>(
+      MaterialPageRoute(
+        builder: (_) => ExpenseFormPage(
+          editing: editing,
+          heads: _heads,
+          vendors: _vendors,
+          accounts: _accounts,
+          isAdmin: user?.isAdmin ?? false,
+          defaultWholesale: user?.isAccountant ?? false,
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+
+    try {
+      if (editing != null) {
+        await ExpenditureService.update(
+          id: editing.id,
+          date: result['date'],
+          head: result['head'],
+          amount: result['amount'],
+          vendor: result['vendor'],
+          notes: result['notes'],
+          isWholesale: _isAdmin ? result['isWholesale'] as bool : null,
+        );
+        _toast('Expense updated');
+      } else {
+        final billNo = await ExpenditureService.create(
+          date: result['date'],
+          head: result['head'],
+          amount: result['amount'],
+          accountId: result['accountId'],
+          vendor: result['vendor'],
+          notes: result['notes'],
+          isWholesale: result['isWholesale'] as bool,
+        );
+        _toast(billNo.isNotEmpty ? 'Saved as $billNo' : 'Expense saved');
+      }
+      await _load();
+    } catch (e) {
+      _toast('Save failed: $e');
+    }
+  }
+
+  Future<void> _confirmDelete(Expenditure e) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete expense'),
+        content: Text(
+          'Delete ${e.head} (${_money(e.amount)})? This cannot be undone. '
+          'The account balance is not changed.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      await ExpenditureService.delete(e.id);
+      _toast('Expense deleted successfully');
+      await _load();
+    } catch (err) {
+      _toast('Delete failed: $err');
+    }
+  }
+
+  /// Eye icon: shows the note and, for driver expenses, the receipt photos
+  /// uploaded by the driver (same as the web "Notes & Receipts" modal).
+  void _viewNote(Expenditure e) {
+    final drafts = _linkedDrafts(e)
+        .where((d) => _receiptIdsOf(d).isNotEmpty)
+        .toList();
+    final hasReceipts = drafts.isNotEmpty;
+    final title = e.notes.isNotEmpty && hasReceipts
+        ? '${e.head} — Notes & Receipts'
+        : hasReceipts
+            ? '${e.head} — Receipts'
+            : '${e.head} — Note';
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (e.notes.isNotEmpty) Text(e.notes),
+                if (hasReceipts) ...[
+                  const SizedBox(height: 14),
+                  Text(
+                    'DRIVER RECEIPT${drafts.fold<int>(0, (s, d) => s + _receiptIdsOf(d).length) > 1 ? 'S' : ''}',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
+                      color: AppColors.textMuted,
+                    ),
+                  ),
+                ],
+                for (final d in drafts)
+                  for (final entry in _receiptIdsOf(d).asMap().entries) ...[
+                    const SizedBox(height: 10),
+                    _ReceiptPhoto(
+                      key: ValueKey('${d.id}-${entry.value}'),
+                      draft: d,
+                      receiptId: entry.value,
+                      index: entry.key,
+                    ),
+                  ],
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
+  void _toast(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  // ── UI ─────────────────────────────────────────────────────────
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Expenditure'),
+        actions: [
+          if (_showDriverExpenses)
+            IconButton(
+              tooltip: 'Driver expenses',
+              icon: Badge(
+                isLabelVisible: _driverPending > 0,
+                label: Text('$_driverPending'),
+                child: const Icon(Icons.local_gas_station_outlined),
+              ),
+              onPressed: _openDriverExpenses,
+            ),
+          if (_exporting)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            )
+          else
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.file_download_outlined),
+              tooltip: 'Export Excel',
+              enabled: !_loading,
+              onSelected: (v) => _export(share: v == 'share'),
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'save',
+                  child: Row(children: [
+                    Icon(Icons.download_rounded, size: 18),
+                    SizedBox(width: 12),
+                    Text('Download Excel'),
+                  ]),
+                ),
+                PopupMenuItem(
+                  value: 'share',
+                  child: Row(children: [
+                    Icon(Icons.share_outlined, size: 18),
+                    SizedBox(width: 12),
+                    Text('Share Excel'),
+                  ]),
+                ),
+              ],
+            ),
+          IconButton.filledTonal(
+            icon: const Icon(Icons.add_circle_outline_rounded),
+            tooltip: 'New Expense',
+            style: IconButton.styleFrom(
+              foregroundColor: AppColors.amber,
+              backgroundColor: AppColors.amberLight,
+              disabledForegroundColor: AppColors.textMuted,
+              disabledBackgroundColor: AppColors.bgPage,
+            ),
+            onPressed: _loading ? null : () => _openForm(),
+          ),
+          const SizedBox(width: 8),
+        ],
+      ),
+      body: _buildBody(),
+    );
+  }
+
+  Widget _buildBody() {
+    if (_loading && _expenses.isEmpty) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (_error != null && _expenses.isEmpty) {
+      return RefreshableList(
+        onRefresh: _load,
+        children: [
+          EmptyState(
+            icon: Icons.cloud_off_rounded,
+            message: _error!,
+            hint: 'Pull down to try again',
+          ),
+        ],
+      );
+    }
+
+    final forDate = _forDate;
+    final filtered = _filtered;
+
+    return RefreshableList(
+      onRefresh: _load,
+      children: [
+        _totalCard(forDate),
+        if (_isAdmin) ...[
+          const SizedBox(height: 10),
+          _splitRow(forDate),
+        ],
+        const SizedBox(height: 14),
+        SearchField(
+          hint: 'Search head, vendor, bill no or notes',
+          onChanged: (v) => setState(() {
+            _query = v;
+            _resetPaging();
+          }),
+        ),
+        const SizedBox(height: 10),
+        _dateRow(),
+        const SizedBox(height: 10),
+        _headRow(),
+        if (_isAdmin) ...[
+          const SizedBox(height: 10),
+          FilterChipRow<String>(
+            value: _typeFilter,
+            options: const [
+              SegmentOption(value: 'all', label: 'All types'),
+              SegmentOption(value: 'retail', label: 'Retail'),
+              SegmentOption(value: 'wholesale', label: 'Wholesale'),
+            ],
+            onChanged: (v) => setState(() {
+              _typeFilter = v;
+              _resetPaging();
+            }),
+          ),
+        ],
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            Expanded(
+              child: ResultSummary(
+                'Showing ${filtered.length} entr${filtered.length == 1 ? 'y' : 'ies'}'
+                ' • ${_money(_sum(filtered))}',
+              ),
+            ),
+            if (_hasFilters)
+              TextButton.icon(
+                onPressed: _clearFilters,
+                icon: const Icon(Icons.close_rounded, size: 16),
+                label: const Text('Clear all'),
+                style: TextButton.styleFrom(
+                  foregroundColor: AppColors.danger,
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+              ),
+          ],
+        ),
+        _groupToolbar(),
+        const SizedBox(height: 8),
+        if (filtered.isEmpty)
+          EmptyState(
+            icon: Icons.account_balance_wallet_outlined,
+            message: _hasFilters
+                ? 'No expenses found for the selected filters'
+                : 'No expenses recorded yet',
+            hint: _hasFilters ? null : 'Tap + to add your first expense',
+          )
+        else if (_groupByDate)
+          ..._groupedList(filtered)
+        else
+          ..._flatList(filtered),
+      ],
+    );
+  }
+
+  Widget _totalCard(List<Expenditure> forDate) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.amber,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        boxShadow: AppShadow.tinted(AppColors.amber),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _rangeLabel.isNotEmpty
+                      ? 'Total Expenses — $_rangeLabel'
+                      : 'Total Expenses',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _money(_sum(forDate)),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const Icon(Icons.trending_up_rounded, color: Colors.white54, size: 30),
+        ],
+      ),
+    );
+  }
+
+  Widget _splitRow(List<Expenditure> forDate) {
+    final wholesale = _sum(forDate.where((e) => e.isWholesale));
+    final retail = _sum(forDate.where((e) => !e.isWholesale));
+    Widget cell(String label, double v, Color accent, Color tint, IconData icon) {
+      return Expanded(
+        child: AppCard(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: tint,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                ),
+                child: Icon(icon, size: 17, color: accent),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(label,
+                        style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+                    const SizedBox(height: 2),
+                    Text(
+                      _money(v),
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w800,
+                        color: accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        cell('Wholesale', wholesale, AppColors.indigo, AppColors.indigoLight,
+            Icons.account_balance_rounded),
+        const SizedBox(width: 10),
+        cell('Retail', retail, AppColors.primary, AppColors.primaryLight,
+            Icons.payments_rounded),
+      ],
+    );
+  }
+
+  Widget _dateRow() {
+    Widget box(String label, String? iso, VoidCallback onTap) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border.all(color: AppColors.border),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.calendar_today_rounded,
+                    size: 14, color: AppColors.textMuted),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    iso != null ? _display(iso) : label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: iso != null ? AppColors.textPrimary : AppColors.textMuted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        box('From date', _fromDate, _pickFrom),
+        const SizedBox(width: 8),
+        box('To date', _toDate, _pickTo),
+        if (_fromDate != null || _toDate != null)
+          IconButton(
+            tooltip: 'Clear dates',
+            icon: const Icon(Icons.close_rounded, color: AppColors.danger),
+            onPressed: () => setState(() {
+              _fromDate = null;
+              _toDate = null;
+              _resetPaging();
+            }),
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+          ),
+      ],
+    );
+  }
+
+  Widget _headRow() {
+    // Heads that actually appear in data are covered by the heads master.
+    final options = <String>{..._heads, ..._expenses.map((e) => e.head)}
+        .where((h) => h.isNotEmpty)
+        .toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    final value = options.contains(_headFilter) ? _headFilter : 'all';
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          value: value,
+          isExpanded: true,
+          icon: const Icon(Icons.expand_more_rounded),
+          style: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textPrimary,
+          ),
+          items: [
+            const DropdownMenuItem(value: 'all', child: Text('All heads')),
+            ...options.map((h) => DropdownMenuItem(value: h, child: Text(h))),
+          ],
+          onChanged: (v) => setState(() {
+            _headFilter = v ?? 'all';
+            _resetPaging();
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _groupToolbar() {
+    return Row(
+      children: [
+        FilterChip(
+          label: const Text('Group by date'),
+          avatar: const Icon(Icons.calendar_month_rounded, size: 16),
+          selected: _groupByDate,
+          showCheckmark: false,
+          selectedColor: AppColors.primaryLight,
+          onSelected: (v) => setState(() {
+            _groupByDate = v;
+            _resetPaging();
+          }),
+        ),
+        if (_groupByDate) ...[
+          const Spacer(),
+          TextButton(
+            onPressed: () => setState(() {
+              _expanded
+                ..clear()
+                ..addAll(_filtered.map((e) => e.dayKey));
+            }),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            child: const Text('Expand all'),
+          ),
+          TextButton(
+            onPressed: () => setState(_expanded.clear),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+            ),
+            child: const Text('Collapse all'),
+          ),
+        ],
+      ],
+    );
+  }
+
+  List<Widget> _flatList(List<Expenditure> list) {
+    final shown = list.take(_visible).toList();
+    return [
+      for (final e in shown) ...[
+        _ExpenseTile(
+          expense: e,
+          money: _money,
+          dateLabel: _display(e.dayKey),
+          showType: _isAdmin,
+          hasReceipts: _hasReceipts(e),
+          onNote: (e.notes.isEmpty && !_hasReceipts(e)) ? null : () => _viewNote(e),
+          onEdit: () => _openForm(editing: e),
+          onDelete: () => _confirmDelete(e),
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (list.length > shown.length)
+        Center(
+          child: TextButton(
+            onPressed: () => setState(() => _visible += _pageSize),
+            style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+            child: Text('Show more (${list.length - shown.length} left)'),
+          ),
+        ),
+    ];
+  }
+
+  List<Widget> _groupedList(List<Expenditure> list) {
+    final map = <String, List<Expenditure>>{};
+    for (final e in list) {
+      map.putIfAbsent(e.dayKey, () => []).add(e);
+    }
+    final days = map.keys.toList()..sort((a, b) => b.compareTo(a));
+    final shownDays = days.take(_visible).toList();
+
+    return [
+      for (final day in shownDays) ...[
+        AppCard(
+          padding: EdgeInsets.zero,
+          child: Column(
+            children: [
+              InkWell(
+                borderRadius: BorderRadius.circular(AppRadius.lg),
+                onTap: () => setState(() {
+                  if (!_expanded.add(day)) _expanded.remove(day);
+                }),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  child: Row(
+                    children: [
+                      Icon(
+                        _expanded.contains(day)
+                            ? Icons.expand_more_rounded
+                            : Icons.chevron_right_rounded,
+                        color: AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        _display(day),
+                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${map[day]!.length} ${map[day]!.length == 1 ? 'entry' : 'entries'}',
+                        style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+                      ),
+                      const Spacer(),
+                      Text(
+                        _money(_sum(map[day]!)),
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 13.5,
+                          color: AppColors.danger,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              if (_expanded.contains(day))
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: Column(
+                    children: [
+                      for (final e in map[day]!) ...[
+                        _ExpenseTile(
+                          expense: e,
+                          money: _money,
+                          dateLabel: _display(e.dayKey),
+                          showType: _isAdmin,
+                          flat: true,
+                          hasReceipts: _hasReceipts(e),
+                          onNote: (e.notes.isEmpty && !_hasReceipts(e))
+                              ? null
+                              : () => _viewNote(e),
+                          onEdit: () => _openForm(editing: e),
+                          onDelete: () => _confirmDelete(e),
+                        ),
+                        const SizedBox(height: 6),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (days.length > shownDays.length)
+        Center(
+          child: TextButton(
+            onPressed: () => setState(() => _visible += _groupPageSize),
+            style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+            child: Text('Show more days (${days.length - shownDays.length} left)'),
+          ),
+        ),
+    ];
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Receipt photo (fetched on demand, tap to view full screen)
+// ──────────────────────────────────────────────────────────────────
+class _ReceiptPhoto extends StatefulWidget {
+  final DriverExpense draft;
+  final String receiptId;
+  final int index;
+
+  const _ReceiptPhoto({
+    super.key,
+    required this.draft,
+    required this.receiptId,
+    required this.index,
+  });
+
+  @override
+  State<_ReceiptPhoto> createState() => _ReceiptPhotoState();
+}
+
+class _ReceiptPhotoState extends State<_ReceiptPhoto> {
+  late Future<Uint8List> _future = _fetch();
+
+  Future<Uint8List> _fetch() {
+    // Service now returns the raw image bytes for the requested receipt.
+    return DriverExpenseService.loadReceipt(
+      widget.draft.id,
+      receiptId: widget.receiptId,
+    );
+  }
+
+  void _retry() => setState(() => _future = _fetch());
+
+  void _openFull(Uint8List bytes) {
+    Navigator.of(context).push(MaterialPageRoute(
+      builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: Text('Receipt ${widget.index + 1}'),
+        ),
+        body: Center(
+          child: InteractiveViewer(
+            minScale: 1,
+            maxScale: 5,
+            child: Image.memory(bytes),
+          ),
+        ),
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Uint8List>(
+      future: _future,
+      builder: (context, snap) {
+        if (snap.connectionState != ConnectionState.done) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 24),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Loading photo ${widget.index + 1}…',
+                    style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+        if (snap.hasError || snap.data == null) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Could not load photo ${widget.index + 1}.',
+                    style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                  ),
+                ),
+                TextButton(onPressed: _retry, child: const Text('Retry')),
+              ],
+            ),
+          );
+        }
+        final bytes = snap.data!;
+        return GestureDetector(
+          onTap: () => _openFull(bytes),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: Container(
+              decoration: BoxDecoration(
+                border: Border.all(color: AppColors.border),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+              ),
+              child: Image.memory(
+                bytes,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Unsupported image',
+                      style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────
+// List tile
+// ──────────────────────────────────────────────────────────────────
+class _ExpenseTile extends StatelessWidget {
+  final Expenditure expense;
+  final String Function(double) money;
+  final String dateLabel;
+  final bool showType;
+  final bool flat;
+  final bool hasReceipts;
+  final VoidCallback? onNote;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+
+  const _ExpenseTile({
+    required this.expense,
+    required this.money,
+    required this.dateLabel,
+    required this.showType,
+    required this.onEdit,
+    required this.onDelete,
+    this.flat = false,
+    this.hasReceipts = false,
+    this.onNote,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final e = expense;
+    final meta = <String>[
+      dateLabel,
+      e.mode,
+      if (e.vendor.isNotEmpty) e.vendor,
+      if (e.billNo.isNotEmpty) e.billNo,
+    ].join('  ·  ');
+
+    final content = Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          width: 40,
+          height: 40,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: AppColors.amberLight,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          child: const Icon(Icons.north_east_rounded, color: AppColors.amber, size: 20),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      e.head.isEmpty ? '(no head)' : e.head,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                    ),
+                  ),
+                  if (showType) ...[
+                    const SizedBox(width: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
+                      decoration: BoxDecoration(
+                        color: e.isWholesale ? AppColors.indigoLight : AppColors.primaryLight,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        e.isWholesale ? 'Wholesale' : 'Retail',
+                        style: TextStyle(
+                          fontSize: 9.5,
+                          fontWeight: FontWeight.w700,
+                          color: e.isWholesale ? AppColors.indigo : AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 2),
+              Text(
+                meta,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+              ),
+              if (e.notes.isNotEmpty || hasReceipts) ...[
+                const SizedBox(height: 4),
+                InkWell(
+                  onTap: onNote,
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            e.notes.isNotEmpty ? e.notes : 'Receipt attached',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        if (hasReceipts) ...[
+                          const Icon(Icons.receipt_long_outlined,
+                              size: 14, color: AppColors.primary),
+                          const SizedBox(width: 4),
+                        ],
+                        const Icon(Icons.visibility_outlined,
+                            size: 14, color: AppColors.primary),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                money(e.amount),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w800,
+                  fontSize: 14,
+                  color: AppColors.danger,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 4),
+        PopupMenuButton<String>(
+          icon: const Icon(Icons.more_vert_rounded),
+          tooltip: 'More',
+          onSelected: (v) {
+            if (v == 'edit') onEdit();
+            if (v == 'delete') onDelete();
+          },
+          itemBuilder: (_) => const [
+            PopupMenuItem(
+              value: 'edit',
+              child: Row(
+                children: [
+                  Icon(Icons.edit_outlined, size: 18, color: AppColors.blue),
+                  SizedBox(width: 12),
+                  Text('Edit expense'),
+                ],
+              ),
+            ),
+            PopupMenuItem(
+              value: 'delete',
+              child: Row(
+                children: [
+                  Icon(Icons.delete_outline, size: 18, color: AppColors.danger),
+                  SizedBox(width: 12),
+                  Text('Delete expense'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+
+    if (flat) {
+      return Container(
+        padding: const EdgeInsets.all(10),
+        decoration: BoxDecoration(
+          color: AppColors.bgPage,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        child: content,
+      );
+    }
+    return AppCard(padding: const EdgeInsets.all(12), child: content);
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Add / edit form
+// ──────────────────────────────────────────────────────────────────
+class ExpenseFormPage extends StatefulWidget {
+  final Expenditure? editing;
+  final List<String> heads;
+  final List<String> vendors;
+  final List<Account> accounts;
+  final bool isAdmin;
+  final bool defaultWholesale;
+
+  /// A driver's reported expense used to pre-fill a NEW entry.
+  final DriverExpense? driverExpense;
+
+  const ExpenseFormPage({
+    super.key,
+    this.editing,
+    required this.heads,
+    required this.vendors,
+    required this.accounts,
+    required this.isAdmin,
+    required this.defaultWholesale,
+    this.driverExpense,
+  });
+
+  @override
+  State<ExpenseFormPage> createState() => _ExpenseFormPageState();
+}
+
+class _ExpenseFormPageState extends State<ExpenseFormPage> {
+  static const _addNew = '__add_new__';
+
+  late final TextEditingController _date;
+  late final TextEditingController _amount;
+  late final TextEditingController _notes;
+  final _newHead = TextEditingController();
+  final _newVendor = TextEditingController();
+
+  /// ISO (yyyy-MM-dd) source of truth. The visible `_date` field shows the
+  /// friendly dd-MM-yyyy format instead.
+  late String _dateIso;
+
+  String? _head;
+  bool _addingHead = false;
+  String _vendor = ''; // '' = none
+  bool _addingVendor = false;
+  String? _accountId;
+  late bool _isWholesale;
+
+  // Bumped to force a dropdown to rebuild with a fresh initial value.
+  int _headKey = 0;
+  int _vendorKey = 0;
+
+  bool get _isEdit => widget.editing != null;
+
+  static String _isoFromDate(DateTime d) =>
+      '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _displayFromIso(String iso) {
+    final parts = iso.split('-');
+    if (parts.length != 3) return iso;
+    return '${parts[2]}-${parts[1]}-${parts[0]}';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.editing;
+    final now = DateTime.now();
+    final todayIso = _isoFromDate(now);
+
+    final dx = widget.driverExpense;
+    String dateIso = (e != null && e.dayKey.isNotEmpty) ? e.dayKey : todayIso;
+    if (e == null && dx != null) {
+      final pd = parseAppDate(dx.date);
+      if (pd != null && !pd.isAfter(now)) dateIso = _isoFromDate(pd);
+    }
+    _dateIso = dateIso;
+    _date = TextEditingController(text: _displayFromIso(_dateIso));
+    final startAmount = e?.amount ?? (dx?.amount ?? 0);
+    _amount = TextEditingController(
+      text: (e == null && dx == null)
+          ? ''
+          : (startAmount % 1 == 0 ? startAmount.toStringAsFixed(0) : startAmount.toString()),
+    );
+    _notes = TextEditingController(
+      text: e?.notes ??
+          (dx == null
+              ? ''
+              : (dx.notes.isNotEmpty
+                  ? dx.notes
+                  : 'Driver: ${dx.driverName}${dx.vehicleNo.isNotEmpty ? ' (${dx.vehicleNo})' : ''}')),
+    );
+    _isWholesale = e?.isWholesale ?? (dx != null ? true : widget.defaultWholesale);
+
+    if (e != null) {
+      _head = e.head;
+      _vendor = e.vendor;
+    } else if (dx != null) {
+      _head = dx.head.isNotEmpty ? dx.head : (widget.heads.isNotEmpty ? widget.heads.first : null);
+      _vendor = dx.vendorName;
+    } else if (widget.heads.isNotEmpty) {
+      _head = widget.heads.first;
+    }
+
+    if (!_isEdit && widget.accounts.isNotEmpty) {
+      _accountId = widget.accounts.first.id;
+    }
+  }
+
+  @override
+  void dispose() {
+    _date.dispose();
+    _amount.dispose();
+    _notes.dispose();
+    _newHead.dispose();
+    _newVendor.dispose();
+    super.dispose();
+  }
+
+  List<String> get _headOptions {
+    final set = <String>{...widget.heads};
+    if (widget.editing != null && widget.editing!.head.isNotEmpty) {
+      set.add(widget.editing!.head);
+    }
+    final dx = widget.driverExpense;
+    if (dx != null && dx.head.isNotEmpty) set.add(dx.head);
+    return set.toList();
+  }
+
+  List<String> get _vendorOptions {
+    final set = <String>{...widget.vendors};
+    if (widget.editing != null && widget.editing!.vendor.isNotEmpty) {
+      set.add(widget.editing!.vendor);
+    }
+    final dx = widget.driverExpense;
+    if (dx != null && dx.vendorName.isNotEmpty) set.add(dx.vendorName);
+    return set.toList();
+  }
+
+  String get _billPreview {
+    if (_isEdit) return widget.editing!.billNo;
+    final d = _dateIso;
+    final parts = d.length >= 10 ? d.substring(0, 10).split('-') : <String>[];
+    final y = parts.isNotEmpty ? parts[0] : '';
+    final yy = y.length >= 2 ? y.substring(y.length - 2) : y.padLeft(2, '0');
+    final mm = parts.length > 1 ? parts[1].padLeft(2, '0') : '01';
+    return '${_isWholesale ? 'WS' : 'RET'}-$yy-$mm-0001';
+  }
+
+  Future<void> _pickDate() async {
+    final initial = parseAppDate(_dateIso) ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial.isAfter(DateTime.now()) ? DateTime.now() : initial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+    );
+    if (picked == null) return;
+    setState(() {
+      _dateIso = _isoFromDate(picked);
+      _date.text = _displayFromIso(_dateIso);
+    });
+  }
+
+  void _msg(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  void _submit() {
+    final amount = double.tryParse(_amount.text.trim().replaceAll(',', '')) ?? 0;
+    if (amount <= 0) {
+      _msg('Please enter a valid positive amount');
+      return;
+    }
+
+    final head = _addingHead ? _newHead.text.trim() : (_head ?? '').trim();
+    if (head.isEmpty) {
+      _msg(_addingHead ? 'Enter a new head name' : 'Please select a head');
+      return;
+    }
+
+    final vendor = _addingVendor ? _newVendor.text.trim() : _vendor.trim();
+    if (_addingVendor && vendor.isEmpty) {
+      _msg('Enter a new vendor name');
+      return;
+    }
+
+    if (parseAppDate(_dateIso) == null) {
+      _msg('Enter a valid date');
+      return;
+    }
+
+    if (!_isEdit) {
+      Account? acc;
+      for (final a in widget.accounts) {
+        if (a.id == _accountId) acc = a;
+      }
+      if (acc == null) {
+        _msg('Please select a valid account');
+        return;
+      }
+      if (acc.balance < amount) {
+        _msg('Insufficient balance in ${acc.name}');
+        return;
+      }
+    }
+
+    Navigator.pop(context, {
+      'date': _dateIso,
+      'head': head,
+      'amount': amount,
+      'accountId': _accountId ?? '',
+      'vendor': vendor,
+      'notes': _notes.text.trim(),
+      'isWholesale': _isWholesale,
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppColors.amber;
+    final headOptions = _headOptions;
+    final vendorOptions = _vendorOptions;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_isEdit ? 'Edit Expense' : 'New Expense'),
+        leading: IconButton(
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () => Navigator.pop(context),
+        ),
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              _isEdit
+                  ? 'Editing: ${widget.editing!.head}'
+                  : 'Record a business expense and deduct it from an account',
+              style: const TextStyle(fontSize: 12.5, color: AppColors.textMuted),
+            ),
+            const SizedBox(height: 16),
+
+            // ── Date + Head ──────────────────────────────────────
+            // Side by side in the normal case. When adding a new head we
+            // stack so the text input and its cancel button get full width.
+            if (_addingHead)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _label('Date'),
+                  TextField(
+                    controller: _date,
+                    readOnly: true,
+                    onTap: _pickDate,
+                    decoration: const InputDecoration(
+                      hintText: 'DD-MM-YYYY',
+                      suffixIcon: Icon(Icons.calendar_today_rounded, size: 18),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _label('Head — new'),
+                  TextField(
+                    controller: _newHead,
+                    autofocus: true,
+                    textCapitalization: TextCapitalization.words,
+                    decoration: const InputDecoration(hintText: 'Type new head name'),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: () => setState(() {
+                        _addingHead = false;
+                        _newHead.clear();
+                        _head = headOptions.isNotEmpty ? headOptions.first : null;
+                        _headKey++;
+                      }),
+                      icon: const Icon(Icons.close_rounded, size: 16),
+                      label: const Text('Cancel'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppColors.danger,
+                        minimumSize: const Size(0, 40),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            else
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 4,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _label('Date'),
+                        TextField(
+                          controller: _date,
+                          readOnly: true,
+                          onTap: _pickDate,
+                          decoration: const InputDecoration(
+                            hintText: 'DD-MM-YYYY',
+                            isDense: true,
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 14),
+                            suffixIcon: Icon(Icons.calendar_today_rounded, size: 18),
+                            suffixIconConstraints:
+                                BoxConstraints(minWidth: 36, minHeight: 36),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 5,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _label('Head'),
+                        DropdownButtonFormField<String>(
+                          key: ValueKey('head-$_headKey'),
+                          initialValue: headOptions.contains(_head) ? _head : null,
+                          isExpanded: true,
+                          isDense: true,
+                          hint: const Text('Select head',
+                              overflow: TextOverflow.ellipsis),
+                          items: [
+                            ...headOptions.map((h) => DropdownMenuItem(
+                                  value: h,
+                                  child: Text(h, overflow: TextOverflow.ellipsis),
+                                )),
+                            const DropdownMenuItem(
+                              value: _addNew,
+                              child: Text('+ Add New Head',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      color: AppColors.primary,
+                                      fontWeight: FontWeight.w600)),
+                            ),
+                          ],
+                          onChanged: (v) {
+                            if (v == _addNew) {
+                              setState(() {
+                                _addingHead = true;
+                                _newHead.clear();
+                              });
+                              return;
+                            }
+                            setState(() => _head = v);
+                          },
+                          decoration: const InputDecoration(
+                            contentPadding: EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 14),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 12),
+
+            _label('Amount (₹)'),
+            TextField(
+              controller: _amount,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              decoration: const InputDecoration(hintText: 'Enter amount'),
+            ),
+            const SizedBox(height: 12),
+
+            if (!_isEdit) ...[
+              _label('Account'),
+              DropdownButtonFormField<String>(
+                initialValue: _accountId,
+                isExpanded: true,
+                hint: Text(widget.accounts.isEmpty ? 'No accounts available' : 'Select account'),
+                items: widget.accounts
+                    .map((a) => DropdownMenuItem(
+                          value: a.id,
+                          child: Text(
+                            '${a.displayLabel} — ₹${a.balance.toStringAsFixed(0)}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ))
+                    .toList(),
+                onChanged: (v) => setState(() => _accountId = v),
+                decoration: const InputDecoration(),
+              ),
+              const SizedBox(height: 12),
+            ],
+
+            _label('Vendor (optional)'),
+            if (_addingVendor) ...[
+              TextField(
+                controller: _newVendor,
+                autofocus: true,
+                textCapitalization: TextCapitalization.words,
+                decoration: const InputDecoration(hintText: 'Type new vendor name'),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => setState(() {
+                    _addingVendor = false;
+                    _newVendor.clear();
+                    _vendor = '';
+                    _vendorKey++;
+                  }),
+                  icon: const Icon(Icons.close_rounded, size: 16),
+                  label: const Text('Cancel'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.danger,
+                    minimumSize: const Size(0, 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
+                ),
+              ),
+            ] else
+              DropdownButtonFormField<String>(
+                key: ValueKey('vendor-$_vendorKey'),
+                initialValue: vendorOptions.contains(_vendor) ? _vendor : '',
+                isExpanded: true,
+                items: [
+                  const DropdownMenuItem(value: '', child: Text('No vendor selected')),
+                  ...vendorOptions.map((v) => DropdownMenuItem(
+                        value: v,
+                        child: Text(v, overflow: TextOverflow.ellipsis),
+                      )),
+                  const DropdownMenuItem(
+                    value: _addNew,
+                    child: Text('+ Add New Vendor',
+                        style: TextStyle(
+                            color: AppColors.primary, fontWeight: FontWeight.w600)),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v == _addNew) {
+                    setState(() {
+                      _addingVendor = true;
+                      _newVendor.clear();
+                    });
+                    return;
+                  }
+                  setState(() => _vendor = v ?? '');
+                },
+                decoration: const InputDecoration(),
+              ),
+            const SizedBox(height: 12),
+
+            _label('Bill No (auto-generated)'),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+              decoration: BoxDecoration(
+                color: AppColors.bgPage,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Text(
+                _billPreview.isEmpty ? '—' : _billPreview,
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  color: AppColors.textMuted,
+                  letterSpacing: 0.5,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            _label('Expense type'),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: IgnorePointer(
+                ignoring: !widget.isAdmin,
+                child: Opacity(
+                  opacity: widget.isAdmin ? 1 : 0.6,
+                  child: SegmentedControl<bool>(
+                    value: _isWholesale,
+                    dense: true,
+                    options: const [
+                      SegmentOption(value: false, label: 'Retail'),
+                      SegmentOption(value: true, label: 'Wholesale'),
+                    ],
+                    onChanged: (v) => setState(() => _isWholesale = v),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+
+            _label('Notes'),
+            TextField(
+              controller: _notes,
+              maxLines: 3,
+              decoration: const InputDecoration(hintText: 'Enter notes (optional)'),
+            ),
+            const SizedBox(height: 24),
+
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: accent,
+                      minimumSize: const Size(0, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: _submit,
+                    icon: const Icon(Icons.save_rounded, size: 18),
+                    label: Text(
+                      _isEdit ? 'Update Expense' : 'Save Expense',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _label(String text) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text(
+          text,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: AppColors.textSecondary,
+          ),
+        ),
+      );
+}

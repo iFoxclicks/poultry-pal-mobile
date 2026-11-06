@@ -1,0 +1,430 @@
+import 'package:flutter/material.dart';
+import '../theme.dart';
+
+// Shared "Load, Box & Live Weights" popup — the mobile twin of the web <TareWeights/>.
+//
+// Turn ON "Multiply by No. of Box" and enter the load / box weight of ONE box:
+// both are multiplied by the No. of Box (e.g. 3.5 kg box × 20 boxes = 70 kg).
+// Used by every purchase and sales form (cashier, accountant, wholesale, driver).
+
+String _tq(double v) =>
+    v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+double _tn(TextEditingController c) => double.tryParse(c.text.trim()) ?? 0;
+
+class TareWeightsResult {
+  final double box, load, noOfBox, birds;
+  const TareWeightsResult(this.box, this.load, this.noOfBox, this.birds);
+
+  /// Live (net) weight = Load − Box, never negative.
+  double get live => (load - box) > 0 ? load - box : 0;
+}
+
+/// Opens the weights popup. Returns null when cancelled.
+///
+/// [carry*] are the values already typed in the form; they are added to the new
+/// weighings and can be cleared inside the popup.
+Future<TareWeightsResult?> showTareWeightsSheet(
+  BuildContext context, {
+  bool birdsPerBox = false,
+  double carryBox = 0,
+  double carryLoad = 0,
+  double carryBirds = 0,
+  double carryNoOfBox = 0,
+}) {
+  return showModalBottomSheet<TareWeightsResult>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.white,
+    shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18))),
+    builder: (_) => TareWeightsSheet(
+      birdsPerBox: birdsPerBox,
+      carryBox: carryBox,
+      carryLoad: carryLoad,
+      carryBirds: birdsPerBox ? carryBirds : 0,
+      carryNoOfBox: carryNoOfBox,
+    ),
+  );
+}
+
+/// Compact "Weights" button + one-line summary, dropped under the weight fields.
+class TareWeightsButton extends StatelessWidget {
+  final VoidCallback onPressed;
+  final double load, box, noOfBox;
+  final String label;
+  const TareWeightsButton({
+    super.key,
+    required this.onPressed,
+    this.load = 0,
+    this.box = 0,
+    this.noOfBox = 0,
+    this.label = 'Weights (× boxes)',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final has = load > 0 || box > 0;
+    return Row(children: [
+      OutlinedButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.scale_rounded, size: 16),
+        label: Text(label),
+        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+      ),
+      const SizedBox(width: 10),
+      Expanded(
+        child: Text(
+          has
+              ? 'Load ${_tq(load)} · Box ${_tq(box)}'
+                  '${noOfBox > 0 ? ' · ${_tq(noOfBox)} box' : ''}'
+              : '',
+          style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+        ),
+      ),
+    ]);
+  }
+}
+
+class _WeightRowCtl {
+  final load = TextEditingController();
+  final noOfBox = TextEditingController();
+  final perBox = TextEditingController();
+  final box = TextEditingController();
+  void dispose() {
+    load.dispose();
+    noOfBox.dispose();
+    perBox.dispose();
+    box.dispose();
+  }
+}
+
+class TareWeightsSheet extends StatefulWidget {
+  final bool birdsPerBox;
+  final double carryBox, carryLoad, carryBirds, carryNoOfBox;
+  const TareWeightsSheet({
+    super.key,
+    required this.birdsPerBox,
+    required this.carryBox,
+    required this.carryLoad,
+    required this.carryBirds,
+    required this.carryNoOfBox,
+  });
+
+  @override
+  State<TareWeightsSheet> createState() => _TareWeightsSheetState();
+}
+
+class _TareWeightsSheetState extends State<TareWeightsSheet> {
+  final List<_WeightRowCtl> _rows = [_WeightRowCtl()];
+  late double _cBox = widget.carryBox;
+  late double _cLoad = widget.carryLoad;
+  late double _cBirds = widget.carryBirds;
+  late double _cNoOfBox = widget.carryNoOfBox;
+  // ON by default: this is the "single box weight × number of boxes" mode.
+  bool _multiply = true;
+  int? _focusRow;
+
+  @override
+  void dispose() {
+    for (final r in _rows) {
+      r.dispose();
+    }
+    super.dispose();
+  }
+
+  double _mult(_WeightRowCtl r) => _multiply ? _tn(r.noOfBox) : 1;
+  double _rowLoad(_WeightRowCtl r) => _tn(r.load) * _mult(r);
+  double _rowBox(_WeightRowCtl r) => _tn(r.box) * _mult(r);
+  double _rowBirds(_WeightRowCtl r) =>
+      widget.birdsPerBox ? _tn(r.noOfBox) * _tn(r.perBox) : 0;
+
+  double get _totalLoad => _cLoad + _rows.fold(0.0, (s, r) => s + _rowLoad(r));
+  double get _totalBox => _cBox + _rows.fold(0.0, (s, r) => s + _rowBox(r));
+  double get _totalNoOfBox =>
+      _cNoOfBox + _rows.fold(0.0, (s, r) => s + _tn(r.noOfBox));
+  double get _totalBirds =>
+      _cBirds + _rows.fold(0.0, (s, r) => s + _rowBirds(r));
+  double get _totalLive =>
+      (_totalLoad - _totalBox) > 0 ? _totalLoad - _totalBox : 0;
+
+  void _addRow() => setState(() {
+        _rows.add(_WeightRowCtl());
+        _focusRow = _rows.length - 1;
+      });
+
+  void _removeRow(int i) {
+    final r = _rows[i];
+    setState(() {
+      if (_rows.length > 1) {
+        _rows.removeAt(i);
+      } else {
+        r.load.clear();
+        r.noOfBox.clear();
+        r.perBox.clear();
+        r.box.clear();
+      }
+    });
+    if (!_rows.contains(r)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => r.dispose());
+    }
+  }
+
+  Widget _f(TextEditingController c, String label,
+      {bool whole = false,
+      bool autofocus = false,
+      ValueChanged<String>? onSubmitted}) {
+    return TextField(
+      controller: c,
+      autofocus: autofocus,
+      keyboardType: TextInputType.numberWithOptions(decimal: !whole),
+      textAlign: TextAlign.right,
+      decoration: InputDecoration(labelText: label, isDense: true),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: onSubmitted,
+    );
+  }
+
+  Widget _ro(String label, String v) => InputDecorator(
+        decoration: InputDecoration(labelText: label, isDense: true),
+        child: Align(
+          alignment: Alignment.centerRight,
+          child: Text(v, style: const TextStyle(fontWeight: FontWeight.w700)),
+        ),
+      );
+
+  Widget _rowCard(int i) {
+    final r = _rows[i];
+    final last = i == _rows.length - 1;
+    final hasLoad = r.load.text.trim().isNotEmpty;
+    final live = hasLoad ? (_rowLoad(r) - _rowBox(r)) : 0.0;
+    final rb = _rowBirds(r);
+    return Container(
+      key: ObjectKey(r),
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        border: Border.all(color: AppColors.border),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(children: [
+        Row(children: [
+          Text('Weighing ${i + 1}',
+              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+          const Spacer(),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.delete_outline_rounded,
+                size: 20, color: AppColors.danger),
+            onPressed: () => _removeRow(i),
+          ),
+        ]),
+        Row(children: [
+          Expanded(
+              child: _f(r.load, _multiply ? 'Load / box (kg)' : 'Load (kg)',
+                  autofocus: _focusRow == i)),
+          const SizedBox(width: 10),
+          Expanded(child: _f(r.noOfBox, 'No. of Box', whole: true)),
+        ]),
+        if (widget.birdsPerBox) ...[
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: _f(r.perBox, 'Birds / Box', whole: true)),
+            const SizedBox(width: 10),
+            Expanded(child: _ro('Birds', rb > 0 ? _tq(rb) : '-')),
+          ]),
+        ],
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+              child: _f(r.box, _multiply ? 'Box wt / box (kg)' : 'Box (kg)',
+                  onSubmitted: (_) {
+            if (last) _addRow();
+          })),
+          const SizedBox(width: 10),
+          Expanded(
+              child: _ro('Live (kg)', hasLoad ? _tq(live > 0 ? live : 0) : '-')),
+        ]),
+        if (_multiply && (_tn(r.load) > 0 || _tn(r.box) > 0))
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: Text(
+                _tn(r.noOfBox) > 0
+                    ? 'Load ${_tq(_rowLoad(r))} kg · Box ${_tq(_rowBox(r))} kg  (× ${_tq(_tn(r.noOfBox))} box)'
+                    : 'Enter No. of Box to calculate',
+                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  Widget _tot(String k, String v, {bool bold = false, Color? color}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Row(children: [
+          Expanded(
+              child: Text(k,
+                  style: TextStyle(
+                      fontSize: bold ? 14 : 13,
+                      fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+                      color: AppColors.textSecondary))),
+          Text(v,
+              style: TextStyle(
+                  fontSize: bold ? 17 : 13,
+                  fontWeight: bold ? FontWeight.w800 : FontWeight.w600,
+                  color: color ?? AppColors.textPrimary)),
+        ]),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final tooHigh = _totalLoad > 0 && _totalBox > _totalLoad;
+    final hasCarry =
+        _cLoad > 0 || _cBox > 0 || (widget.birdsPerBox && _cBirds > 0);
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 8, 0),
+            child: Row(children: [
+              const Expanded(
+                child: Text('Load, Box & Live Weights',
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+              ),
+              IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(context).pop()),
+            ]),
+          ),
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              children: [
+                Text(
+                  _multiply
+                      ? "Enter ONE box's load and box weight - each is multiplied by No. of Box. Live = Load − Box."
+                      : 'Add one weighing at a time. Live = Load − Box.',
+                  style:
+                      const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                ),
+                const SizedBox(height: 10),
+                if (hasCarry)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                    decoration: BoxDecoration(
+                        color: AppColors.bgPage,
+                        borderRadius: BorderRadius.circular(10)),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text(
+                          'Already entered: '
+                          '${widget.birdsPerBox && _cBirds > 0 ? 'Birds ${_tq(_cBirds)} · ' : ''}'
+                          '${_cNoOfBox > 0 ? 'Boxes ${_tq(_cNoOfBox)} · ' : ''}'
+                          'Load ${_tq(_cLoad)} · Box ${_tq(_cBox)}',
+                          style: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        tooltip: 'Clear the already entered values',
+                        icon: const Icon(Icons.delete_outline_rounded,
+                            size: 20, color: AppColors.danger),
+                        onPressed: () => setState(() {
+                          _cLoad = 0;
+                          _cBox = 0;
+                          _cBirds = 0;
+                          _cNoOfBox = 0;
+                        }),
+                      ),
+                    ]),
+                  ),
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: AppColors.border),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: SwitchListTile(
+                    dense: true,
+                    value: _multiply,
+                    onChanged: (v) => setState(() => _multiply = v),
+                    title: const Text('Multiply by No. of Box',
+                        style:
+                            TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                    subtitle: const Text(
+                        'Enter the load and box weight of 1 box; both are multiplied by No. of Box.',
+                        style: TextStyle(fontSize: 11)),
+                  ),
+                ),
+                for (var i = 0; i < _rows.length; i++) _rowCard(i),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: OutlinedButton.icon(
+                    onPressed: _addRow,
+                    icon: const Icon(Icons.add_rounded, size: 18),
+                    label: const Text('Add row'),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: AppColors.primaryLight,
+                      borderRadius: BorderRadius.circular(12)),
+                  child: Column(children: [
+                    _tot('Total Load Weight', '${_tq(_totalLoad)} kg'),
+                    if (widget.birdsPerBox)
+                      _tot('Total No. of Birds', _tq(_totalBirds)),
+                    _tot('Total No. of Box', _tq(_totalNoOfBox)),
+                    _tot('Total Box Weight', '− ${_tq(_totalBox)} kg'),
+                    const Divider(height: 14),
+                    _tot('Total Live Weight', '${_tq(_totalLive)} kg',
+                        bold: true, color: AppColors.primary),
+                    if (tooHigh)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 4),
+                        child: Text(
+                            'Total box weight is more than the load weight - please check the entries.',
+                            style:
+                                TextStyle(fontSize: 12, color: AppColors.danger)),
+                      ),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+            child: Row(children: [
+              Expanded(
+                child: OutlinedButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Cancel')),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () => Navigator.of(context).pop(TareWeightsResult(
+                      _totalBox,
+                      _totalLoad,
+                      _totalNoOfBox,
+                      widget.birdsPerBox ? _totalBirds : 0)),
+                  child: const Text('Apply'),
+                ),
+              ),
+            ]),
+          ),
+        ],
+      ),
+    );
+  }
+}

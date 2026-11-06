@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "199739915127",
+    "project_id": "poultry-66413",
+    "storage_bucket": "poultry-66413.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:199739915127:android:7b553e6cbb6af7eab73f72",
+        "android_client_info": {
+          "package_name": "com.Jagadeeshpoultry.Jagadeesh_poultry"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAi_FOUHkVUSXRTHc19acOxuBQB1Bd8VQ8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
