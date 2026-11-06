@@ -54,3 +54,6 @@ android/key.properties
 
 # Generated Android build reports
 android/build/reports/
+# Android generated files
+/android/.gradle/
+/android/build/
