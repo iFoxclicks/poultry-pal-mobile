@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../models/models.dart';
 import 'auth_service.dart';
+import 'draft_queue.dart';
 import 'push_notification_service.dart';
 
 class AuthProvider extends ChangeNotifier {
@@ -15,12 +16,20 @@ class AuthProvider extends ChangeNotifier {
     _loading = true;
     notifyListeners();
     _user = await AuthService.tryRestoreSession();
+    DraftQueue.setOwner(_user?.id);
     _loading = false;
     notifyListeners();
   }
 
   Future<void> login(String username, String password, String role) async {
     _user = await AuthService.login(username, password, role);
+    DraftQueue.setOwner(_user?.id);
+    notifyListeners();
+  }
+
+  Future<void> signupCustomer(String name, String password) async {
+    _user = await AuthService.signupCustomer(name, password);
+    DraftQueue.setOwner(_user?.id);
     notifyListeners();
   }
 
@@ -29,6 +38,7 @@ class AuthProvider extends ChangeNotifier {
     // never be stuck "logged in" in the UI just because clearing the
     // stored token failed or hung underneath us.
     _user = null;
+    DraftQueue.setOwner(null);
     notifyListeners();
     try {
       // Stop this device receiving the logged-out user's notifications.

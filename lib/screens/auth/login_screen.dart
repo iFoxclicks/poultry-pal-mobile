@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../config.dart';
 import '../../services/auth_provider.dart';
 import '../../services/api_client.dart';
 import '../../services/push_notification_service.dart';
@@ -20,6 +22,9 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final _usernameCtrl = TextEditingController();
   final _passwordCtrl = TextEditingController();
+  final _confirmCtrl = TextEditingController();
+  // Customer first-time sign-up (name + new password) instead of sign in.
+  bool _signup = false;
   String _role = 'admin';
   bool _loading = false;
   String? _error;
@@ -34,16 +39,35 @@ class _LoginScreenState extends State<LoginScreen> {
   ];
 
   Future<void> _login() async {
+    final signup = _signup && _role == 'customer';
+    if (signup) {
+      if (_usernameCtrl.text.trim().isEmpty) {
+        return setState(() => _error = 'Enter your name');
+      }
+      if (_passwordCtrl.text.length < 4) {
+        return setState(() => _error = 'Choose a password with at least 4 characters');
+      }
+      if (_passwordCtrl.text != _confirmCtrl.text) {
+        return setState(() => _error = 'Passwords do not match');
+      }
+    }
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      await context.read<AuthProvider>().login(
-            _usernameCtrl.text.trim(),
-            _passwordCtrl.text,
-            _role,
-          );
+      if (signup) {
+        await context.read<AuthProvider>().signupCustomer(
+              _usernameCtrl.text.trim(),
+              _passwordCtrl.text,
+            );
+      } else {
+        await context.read<AuthProvider>().login(
+              _usernameCtrl.text.trim(),
+              _passwordCtrl.text,
+              _role,
+            );
+      }
       // Fire-and-forget push registration; don't block navigation on it.
       // Employees only use selfie attendance, so skip the notification prompt for them.
       if (!(context.read<AuthProvider>().user?.isEmployee ?? false)) {
@@ -125,9 +149,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                     const SizedBox(height: 2),
-                    const Text(
-                      'Sign in to continue',
-                      style: TextStyle(color: AppColors.textMuted, fontSize: 13.5),
+                    Text(
+                      (_signup && _role == 'customer') ? 'Create your customer account' : 'Sign in to continue',
+                      style: const TextStyle(color: AppColors.textMuted, fontSize: 13.5),
                     ),
                     const SizedBox(height: 28),
                     Container(
@@ -144,19 +168,24 @@ class _LoginScreenState extends State<LoginScreen> {
                           TextField(
                             controller: _usernameCtrl,
                             textInputAction: TextInputAction.next,
-                            decoration: const InputDecoration(
-                              labelText: 'Username',
-                              prefixIcon: Icon(Icons.person_outline),
+                            decoration: InputDecoration(
+                              labelText: (_signup && _role == 'customer')
+                                  ? 'Your name (as given to the shop)'
+                                  : 'Username',
+                              prefixIcon: const Icon(Icons.person_outline),
                             ),
                           ),
                           const SizedBox(height: 14),
                           TextField(
                             controller: _passwordCtrl,
                             obscureText: _obscure,
-                            textInputAction: TextInputAction.done,
-                            onSubmitted: (_) => _loading ? null : _login(),
+                            textInputAction: (_signup && _role == 'customer')
+                                ? TextInputAction.next
+                                : TextInputAction.done,
+                            onSubmitted: (_) =>
+                                (_loading || (_signup && _role == 'customer')) ? null : _login(),
                             decoration: InputDecoration(
-                              labelText: 'Password',
+                              labelText: (_signup && _role == 'customer') ? 'Create password' : 'Password',
                               prefixIcon: const Icon(Icons.lock_outline),
                               suffixIcon: IconButton(
                                 icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -164,6 +193,19 @@ class _LoginScreenState extends State<LoginScreen> {
                               ),
                             ),
                           ),
+                          if (_signup && _role == 'customer') ...[
+                            const SizedBox(height: 14),
+                            TextField(
+                              controller: _confirmCtrl,
+                              obscureText: _obscure,
+                              textInputAction: TextInputAction.done,
+                              onSubmitted: (_) => _loading ? null : _login(),
+                              decoration: const InputDecoration(
+                                labelText: 'Confirm password',
+                                prefixIcon: Icon(Icons.lock_outline),
+                              ),
+                            ),
+                          ],
                           if (_error != null) ...[
                             const SizedBox(height: 12),
                             Container(
@@ -276,8 +318,27 @@ class _LoginScreenState extends State<LoginScreen> {
                                       height: 20,
                                       child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
                                     )
-                                  : const Text('Sign In'),
+                                  : Text((_signup && _role == 'customer') ? 'Create Account' : 'Sign In'),
                             ),
+                          ),
+                          if (_role == 'customer')
+                            TextButton(
+                              onPressed: _loading
+                                  ? null
+                                  : () => setState(() {
+                                        _signup = !_signup;
+                                        _error = null;
+                                        _passwordCtrl.clear();
+                                        _confirmCtrl.clear();
+                                      }),
+                              child: Text(_signup
+                                  ? 'Already have an account? Sign in'
+                                  : 'First time? Create account'),
+                            ),
+                          TextButton(
+                            onPressed: () => launchUrl(Uri.parse(AppConfig.privacyPolicyUrl),
+                                mode: LaunchMode.externalApplication),
+                            child: const Text('Privacy Policy', style: TextStyle(fontSize: 12)),
                           ),
                         ],
                       ),
@@ -296,6 +357,7 @@ class _LoginScreenState extends State<LoginScreen> {
   void dispose() {
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
+    _confirmCtrl.dispose();
     super.dispose();
   }
 }

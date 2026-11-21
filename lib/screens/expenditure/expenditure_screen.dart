@@ -161,6 +161,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
           head: result['head'],
           amount: result['amount'],
           accountId: result['accountId'],
+          newAccount: result['newAccount'] as Map<String, dynamic>?,
           vendor: result['vendor'],
           notes: result['notes'],
           isWholesale: true,
@@ -381,6 +382,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
     );
     if (result == null || !mounted) return;
 
+    var queued = false; // true = saved as a draft (no internet)
     try {
       if (editing != null) {
         await ExpenditureService.update(
@@ -394,18 +396,22 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
         );
         _toast('Expense updated');
       } else {
-        final billNo = await ExpenditureService.create(
+        final created = await ExpenditureService.create(
           date: result['date'],
           head: result['head'],
           amount: result['amount'],
           accountId: result['accountId'],
+          newAccount: result['newAccount'] as Map<String, dynamic>?,
           vendor: result['vendor'],
           notes: result['notes'],
           isWholesale: result['isWholesale'] as bool,
         );
-        _toast(billNo.isNotEmpty ? 'Saved as $billNo' : 'Expense saved');
+        queued = created.queued;
+        _toast(created.queued
+            ? 'No internet: saved as a draft. It will be sent automatically.'
+            : (created.billNo.isNotEmpty ? 'Saved as ${created.billNo}' : 'Expense saved'));
       }
-      await _load();
+      if (!queued) await _load();
     } catch (e) {
       _toast('Save failed: $e');
     }
@@ -554,21 +560,17 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
                 ),
               ],
             ),
-          IconButton.filledTonal(
-            icon: const Icon(Icons.add_circle_outline_rounded),
-            tooltip: 'New Expense',
-            style: IconButton.styleFrom(
-              foregroundColor: AppColors.amber,
-              backgroundColor: AppColors.amberLight,
-              disabledForegroundColor: AppColors.textMuted,
-              disabledBackgroundColor: AppColors.bgPage,
-            ),
-            onPressed: _loading ? null : () => _openForm(),
-          ),
           const SizedBox(width: 8),
         ],
       ),
       body: _buildBody(),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: _loading ? null : () => _openForm(),
+        backgroundColor: AppColors.primary,
+        foregroundColor: Colors.white,
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('New expense'),
+      ),
     );
   }
 
@@ -594,6 +596,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
 
     return RefreshableList(
       onRefresh: _load,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
       children: [
         _totalCard(forDate),
         if (_isAdmin) ...[
@@ -657,7 +660,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
             message: _hasFilters
                 ? 'No expenses found for the selected filters'
                 : 'No expenses recorded yet',
-            hint: _hasFilters ? null : 'Tap + to add your first expense',
+            hint: _hasFilters ? null : 'Tap “New expense” to add your first one',
           )
         else if (_groupByDate)
           ..._groupedList(filtered)
@@ -1356,6 +1359,9 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
   late final TextEditingController _notes;
   final _newHead = TextEditingController();
   final _newVendor = TextEditingController();
+  final _newAccName = TextEditingController();
+  final _newAccBalance = TextEditingController();
+  late final TextEditingController _vendorCtrl;
 
   /// ISO (yyyy-MM-dd) source of truth. The visible `_date` field shows the
   /// friendly dd-MM-yyyy format instead.
@@ -1365,12 +1371,14 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
   bool _addingHead = false;
   String _vendor = ''; // '' = none
   bool _addingVendor = false;
+  bool _addingAccount = false;
+  String _newAccType = 'bank'; // 'cash' | 'bank'
+  int _accountKey = 0; // bumped to rebuild the account dropdown
   String? _accountId;
   late bool _isWholesale;
 
   // Bumped to force a dropdown to rebuild with a fresh initial value.
   int _headKey = 0;
-  int _vendorKey = 0;
 
   bool get _isEdit => widget.editing != null;
 
@@ -1424,6 +1432,8 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       _head = widget.heads.first;
     }
 
+    _vendorCtrl = TextEditingController(text: _vendor);
+
     if (!_isEdit && widget.accounts.isNotEmpty) {
       _accountId = widget.accounts.first.id;
     }
@@ -1436,6 +1446,9 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
     _notes.dispose();
     _newHead.dispose();
     _newVendor.dispose();
+    _newAccName.dispose();
+    _newAccBalance.dispose();
+    _vendorCtrl.dispose();
     super.dispose();
   }
 
@@ -1484,6 +1497,33 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
     });
   }
 
+  void _setVendor(String v) {
+    _vendor = v;
+    _vendorCtrl.text = v;
+  }
+
+  Future<void> _openVendorPicker(List<String> vendorOptions) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _VendorPickerSheet(
+        vendors: vendorOptions,
+        selected: _vendor,
+        addNewValue: _addNew,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    if (picked == _addNew) {
+      setState(() {
+        _addingVendor = true;
+        _newVendor.clear();
+      });
+      return;
+    }
+    setState(() => _setVendor(picked));
+  }
+
   void _msg(String text) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
@@ -1511,18 +1551,48 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       return;
     }
 
+    Map<String, dynamic>? newAccount;
     if (!_isEdit) {
-      Account? acc;
-      for (final a in widget.accounts) {
-        if (a.id == _accountId) acc = a;
-      }
-      if (acc == null) {
-        _msg('Please select a valid account');
-        return;
-      }
-      if (acc.balance < amount) {
-        _msg('Insufficient balance in ${acc.name}');
-        return;
+      if (_addingAccount) {
+        final accName = _newAccName.text.trim();
+        if (accName.isEmpty) {
+          _msg('Enter a new account name');
+          return;
+        }
+        final opening =
+            double.tryParse(_newAccBalance.text.trim().replaceAll(',', '')) ?? 0;
+        if (opening < 0) {
+          _msg('Opening balance cannot be negative');
+          return;
+        }
+        final dup = widget.accounts
+            .any((a) => a.name.trim().toLowerCase() == accName.toLowerCase());
+        if (dup) {
+          _msg('An account named "$accName" already exists');
+          return;
+        }
+        if (opening < amount) {
+          _msg('Insufficient balance in $accName');
+          return;
+        }
+        newAccount = {
+          'name': accName,
+          'type': _newAccType,
+          'openingBalance': opening,
+        };
+      } else {
+        Account? acc;
+        for (final a in widget.accounts) {
+          if (a.id == _accountId) acc = a;
+        }
+        if (acc == null) {
+          _msg('Please select a valid account');
+          return;
+        }
+        if (acc.balance < amount) {
+          _msg('Insufficient balance in ${acc.name}');
+          return;
+        }
       }
     }
 
@@ -1530,7 +1600,8 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       'date': _dateIso,
       'head': head,
       'amount': amount,
-      'accountId': _accountId ?? '',
+      'accountId': newAccount != null ? '' : (_accountId ?? ''),
+      'newAccount': newAccount,
       'vendor': vendor,
       'notes': _notes.text.trim(),
       'isWholesale': _isWholesale,
@@ -1696,22 +1767,90 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
 
             if (!_isEdit) ...[
               _label('Account'),
-              DropdownButtonFormField<String>(
-                initialValue: _accountId,
-                isExpanded: true,
-                hint: Text(widget.accounts.isEmpty ? 'No accounts available' : 'Select account'),
-                items: widget.accounts
-                    .map((a) => DropdownMenuItem(
+              if (_addingAccount) ...[
+                TextField(
+                  controller: _newAccName,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  decoration:
+                      const InputDecoration(hintText: 'e.g. SBI Current Account'),
+                ),
+                const SizedBox(height: 10),
+                SegmentedControl<String>(
+                  value: _newAccType,
+                  onChanged: (v) => setState(() => _newAccType = v),
+                  options: const [
+                    SegmentOption(value: 'cash', label: 'Cash'),
+                    SegmentOption(value: 'bank', label: 'Bank'),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _newAccBalance,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Opening balance (optional)',
+                    hintText: '0',
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => setState(() {
+                      _addingAccount = false;
+                      _newAccName.clear();
+                      _newAccBalance.clear();
+                      _newAccType = 'bank';
+                      _accountId =
+                          widget.accounts.isNotEmpty ? widget.accounts.first.id : null;
+                      _accountKey++;
+                    }),
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('Pick an existing account'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.danger,
+                      minimumSize: const Size(0, 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                  ),
+                ),
+              ] else
+                DropdownButtonFormField<String>(
+                  key: ValueKey('account-$_accountKey'),
+                  initialValue: _accountId,
+                  isExpanded: true,
+                  hint: Text(widget.accounts.isEmpty ? 'No accounts available' : 'Select account'),
+                  items: [
+                    ...widget.accounts.map((a) => DropdownMenuItem(
                           value: a.id,
                           child: Text(
                             '${a.displayLabel} — ₹${a.balance.toStringAsFixed(0)}',
                             overflow: TextOverflow.ellipsis,
                           ),
-                        ))
-                    .toList(),
-                onChanged: (v) => setState(() => _accountId = v),
-                decoration: const InputDecoration(),
-              ),
+                        )),
+                    const DropdownMenuItem(
+                      value: _addNew,
+                      child: Text('+ Add New Account',
+                          style: TextStyle(
+                              color: AppColors.primary, fontWeight: FontWeight.w600)),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v == _addNew) {
+                      setState(() {
+                        _addingAccount = true;
+                        _accountId = null;
+                        _newAccName.clear();
+                        _newAccBalance.clear();
+                        _newAccType = 'bank';
+                      });
+                      return;
+                    }
+                    setState(() => _accountId = v);
+                  },
+                  decoration: const InputDecoration(),
+                ),
               const SizedBox(height: 12),
             ],
 
@@ -1729,8 +1868,7 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                   onPressed: () => setState(() {
                     _addingVendor = false;
                     _newVendor.clear();
-                    _vendor = '';
-                    _vendorKey++;
+                    _setVendor('');
                   }),
                   icon: const Icon(Icons.close_rounded, size: 16),
                   label: const Text('Cancel'),
@@ -1742,34 +1880,14 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                 ),
               ),
             ] else
-              DropdownButtonFormField<String>(
-                key: ValueKey('vendor-$_vendorKey'),
-                initialValue: vendorOptions.contains(_vendor) ? _vendor : '',
-                isExpanded: true,
-                items: [
-                  const DropdownMenuItem(value: '', child: Text('No vendor selected')),
-                  ...vendorOptions.map((v) => DropdownMenuItem(
-                        value: v,
-                        child: Text(v, overflow: TextOverflow.ellipsis),
-                      )),
-                  const DropdownMenuItem(
-                    value: _addNew,
-                    child: Text('+ Add New Vendor',
-                        style: TextStyle(
-                            color: AppColors.primary, fontWeight: FontWeight.w600)),
-                  ),
-                ],
-                onChanged: (v) {
-                  if (v == _addNew) {
-                    setState(() {
-                      _addingVendor = true;
-                      _newVendor.clear();
-                    });
-                    return;
-                  }
-                  setState(() => _vendor = v ?? '');
-                },
-                decoration: const InputDecoration(),
+              TextField(
+                controller: _vendorCtrl,
+                readOnly: true,
+                onTap: () => _openVendorPicker(vendorOptions),
+                decoration: const InputDecoration(
+                  hintText: 'No vendor selected',
+                  suffixIcon: Icon(Icons.arrow_drop_down_rounded),
+                ),
               ),
             const SizedBox(height: 12),
 
@@ -1870,4 +1988,113 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
           ),
         ),
       );
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Searchable vendor picker (bottom sheet)
+// ──────────────────────────────────────────────────────────────────
+class _VendorPickerSheet extends StatefulWidget {
+  final List<String> vendors;
+  final String selected;
+  final String addNewValue;
+
+  const _VendorPickerSheet({
+    required this.vendors,
+    required this.selected,
+    required this.addNewValue,
+  });
+
+  @override
+  State<_VendorPickerSheet> createState() => _VendorPickerSheetState();
+}
+
+class _VendorPickerSheetState extends State<_VendorPickerSheet> {
+  final _search = TextEditingController();
+  String _q = '';
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.trim().toLowerCase();
+    final filtered = q.isEmpty
+        ? widget.vendors
+        : widget.vendors.where((v) => v.toLowerCase().contains(q)).toList();
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.6,
+        minChildSize: 0.3,
+        maxChildSize: 0.9,
+        builder: (context, scrollController) {
+          return Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  controller: _search,
+                  autofocus: true,
+                  textInputAction: TextInputAction.search,
+                  decoration: const InputDecoration(
+                    hintText: 'Search vendor',
+                    prefixIcon: Icon(Icons.search_rounded, size: 20),
+                    isDense: true,
+                  ),
+                  onChanged: (v) => setState(() => _q = v),
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView(
+                  controller: scrollController,
+                  children: [
+                    if (q.isEmpty)
+                      ListTile(
+                        leading: const Icon(Icons.block_rounded, size: 20),
+                        title: const Text('No vendor selected'),
+                        selected: widget.selected.isEmpty,
+                        onTap: () => Navigator.pop(context, ''),
+                      ),
+                    for (final v in filtered)
+                      ListTile(
+                        title: Text(v, overflow: TextOverflow.ellipsis),
+                        selected: v == widget.selected,
+                        onTap: () => Navigator.pop(context, v),
+                      ),
+                    if (filtered.isEmpty && q.isNotEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Center(
+                          child: Text(
+                            'No vendors match your search',
+                            style: TextStyle(color: AppColors.textMuted),
+                          ),
+                        ),
+                      ),
+                    ListTile(
+                      leading: const Icon(Icons.add_rounded, color: AppColors.primary),
+                      title: const Text(
+                        'Add New Vendor',
+                        style: TextStyle(
+                          color: AppColors.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      onTap: () => Navigator.pop(context, widget.addNewValue),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
 }

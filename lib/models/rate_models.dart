@@ -100,3 +100,52 @@ class RateSheet {
     );
   }
 }
+
+/// One rate saved on a day (calendar view).
+class CalendarRate {
+  final String date; // yyyy-MM-dd
+  final String stockId;
+  final double rate;
+  final String unit; // kg | piece
+
+  CalendarRate({
+    required this.date,
+    required this.stockId,
+    required this.rate,
+    required this.unit,
+  });
+
+  factory CalendarRate.fromJson(Map<String, dynamic> j) => CalendarRate(
+        date: asString(j['date']),
+        stockId: asString(j['stockId']),
+        rate: asDouble(j['rate']),
+        unit: asString(j['unit'], 'kg'),
+      );
+}
+
+/// All rates saved in one month, grouped by date.
+class RateCalendar {
+  final String month; // yyyy-MM
+  final List<RateItem> items;
+  final Map<String, List<CalendarRate>> byDate;
+
+  RateCalendar({required this.month, required this.items, required this.byDate});
+
+  factory RateCalendar.fromJson(Map<String, dynamic> j) {
+    final byDate = <String, List<CalendarRate>>{};
+    for (final r in listOf(j, 'rates').whereType<Map<String, dynamic>>()) {
+      final cr = CalendarRate.fromJson(r);
+      (byDate[cr.date] ??= []).add(cr);
+    }
+    return RateCalendar(
+      month: asString(j['month']),
+      items: listOf(j, 'items')
+          .whereType<Map<String, dynamic>>()
+          .map(RateItem.fromJson)
+          .toList(),
+      byDate: byDate,
+    );
+  }
+
+  int get totalRates => byDate.values.fold(0, (s, l) => s + l.length);
+}

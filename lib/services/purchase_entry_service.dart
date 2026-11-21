@@ -1,5 +1,6 @@
 import '../models/purchase_models.dart';
 import 'api_client.dart';
+import 'draft_queue.dart';
 
 /// Role-aware Purchase API (mirrors the web Purchase page). The server decides
 /// what each role may see/do: a retail cashier works with retail purchases, a
@@ -15,9 +16,20 @@ class PurchaseEntryService {
   }
 
   /// Returns the invoice / bill number assigned by the server (may be empty).
-  static Future<String> create(String channel, Map<String, dynamic> body) async {
-    final res = await ApiClient.post('/purchases', {...body, 'channel': channel});
-    return res is Map ? (res['invoice']?.toString() ?? '') : '';
+  /// With no internet the purchase is kept as a draft and `queued` is true.
+  static Future<({String invoice, bool queued})> create(
+      String channel, Map<String, dynamic> body,
+      {String summary = '', bool allowDraft = true}) async {
+    final r = await DraftQueue.post(
+      form: 'Purchase',
+      summary: summary,
+      path: '/purchases',
+      body: {...body, 'channel': channel},
+      allowDraft: allowDraft,
+    );
+    if (r.queued) return (invoice: '', queued: true);
+    final res = r.data;
+    return (invoice: res is Map ? (res['invoice']?.toString() ?? '') : '', queued: false);
   }
 
   static Future<void> update(

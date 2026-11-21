@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../config.dart';
 import '../../models/models.dart';
 import '../../services/auth_provider.dart';
@@ -27,6 +28,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   AuthorizationStatus? _pushStatus;
   bool _pushLoading = true;
   bool _enabling = false;
+  bool _pushPref = true; // the user's own on/off switch (this device)
 
   @override
   void initState() {
@@ -37,7 +39,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadPushStatus() async {
     try {
       final s = await FirebaseMessaging.instance.getNotificationSettings();
-      if (mounted) setState(() => _pushStatus = s.authorizationStatus);
+      final pref = await PushNotificationService.isEnabledPref();
+      if (mounted) {
+        setState(() {
+          _pushStatus = s.authorizationStatus;
+          _pushPref = pref;
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _pushStatus = null);
     } finally {
@@ -45,13 +53,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _enablePush() async {
+  Future<void> _setPush(bool on) async {
     setState(() => _enabling = true);
     try {
-      await PushNotificationService.initAndRegister();
+      await PushNotificationService.setEnabled(on);
     } catch (_) {}
     if (mounted) setState(() => _enabling = false);
     await _loadPushStatus();
+    if (!mounted) return;
+    final granted = _pushStatus == AuthorizationStatus.authorized ||
+        _pushStatus == AuthorizationStatus.provisional;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(!on
+          ? 'Notifications turned off on this device'
+          : (granted
+              ? 'Notifications turned on'
+              : 'Allow notifications in your browser / phone settings to receive alerts')),
+    ));
   }
 
   String _roleLabel(String role) {
@@ -118,6 +136,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _infoRow(Icons.info_outline_rounded, 'App', AppConfig.appName),
                 const Divider(height: 1, color: AppColors.border),
                 _infoRow(Icons.tag_rounded, 'Version', _appVersion),
+                const Divider(height: 1, color: AppColors.border),
+                _linkRow(Icons.privacy_tip_outlined, 'Privacy Policy', AppConfig.privacyPolicyUrl),
+                const Divider(height: 1, color: AppColors.border),
+                _linkRow(Icons.delete_outline_rounded, 'Delete my account', AppConfig.deleteAccountUrl,
+                    color: AppColors.danger),
               ],
             ),
           ),
@@ -212,8 +235,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Widget _notificationsCard() {
     final s = _pushStatus;
-    final on = s == AuthorizationStatus.authorized ||
+    final granted = s == AuthorizationStatus.authorized ||
         s == AuthorizationStatus.provisional;
+    final on = granted && _pushPref;
 
     String title;
     String? hint;
@@ -260,21 +284,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          if (!_pushLoading && !on && s != AuthorizationStatus.denied)
-            FilledButton(
-              onPressed: _enabling ? null : _enablePush,
-              child: _enabling
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Turn on'),
-            ),
+          if (!_pushLoading && s != AuthorizationStatus.denied)
+            _enabling
+                ? const SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Switch(value: on, onChanged: _setPush),
         ],
       ),
     );
   }
+
+  Future<void> _openUrl(String url) async {
+    final ok = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Could not open the link')));
+    }
+  }
+
+  Widget _linkRow(IconData icon, String label, String url, {Color? color}) => InkWell(
+        onTap: () => _openUrl(url),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: color ?? AppColors.textMuted),
+              const SizedBox(width: 12),
+              Expanded(child: Text(label, style: TextStyle(fontSize: 13.5, color: color))),
+              Icon(Icons.open_in_new_rounded, size: 16, color: color ?? AppColors.textMuted),
+            ],
+          ),
+        ),
+      );
 
   Widget _infoRow(IconData icon, String label, String value) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),

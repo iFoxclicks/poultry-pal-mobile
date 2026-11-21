@@ -5,6 +5,7 @@ import '../../services/driver_purchase_service.dart';
 import 'driver_entries_screen.dart';
 import 'driver_cash_manage_screen.dart';
 import 'driver_trips_screen.dart';
+  import 'driver_losses_screen.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../models/models.dart';
@@ -718,14 +719,14 @@ class _PurchaseDetailSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final e = entry;
-    return DraggableScrollableSheet(
-      expand: false,
-      initialChildSize: 0.75,
-      minChildSize: 0.4,
-      maxChildSize: 0.95,
-      builder: (ctx, scroll) => ListView(
-        controller: scroll,
+    // Sized to its content (no fixed 75% height) so there is no empty
+    // space under the buttons; still scrolls if a bill has many lines.
+    return SafeArea(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+        child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(e.party, style: AppText.pageTitle),
           const SizedBox(height: 2),
@@ -839,6 +840,7 @@ class _PurchaseDetailSheet extends StatelessWidget {
             ],
           ),
         ],
+        ),
       ),
     );
   }
@@ -858,6 +860,10 @@ class _LineCtl {
 
   String discountMode = 'amount';
   bool rateEdited = false;
+
+  /// Set when this line's item was added with "+ Add New" (name as typed). The Kg / Pieces
+  /// choice for it lives in extra['unit'] and goes to the server with the purchase.
+  String? newItemName;
 
   _LineCtl();
 
@@ -943,6 +949,17 @@ class _SuggestFieldState extends State<_SuggestField> {
     super.initState();
     _controller = TextEditingController(text: widget.initial);
     _focusNode = FocusNode();
+    _focusNode.addListener(_refreshOptionsOnFocus);
+  }
+
+  /// RawAutocomplete only rebuilds its option list when the TEXT changes, so tapping an empty
+  /// field showed nothing and a just-added item never appeared. Nudge it on focus so the list
+  /// is rebuilt from the current items.
+  void _refreshOptionsOnFocus() {
+    if (!_focusNode.hasFocus) return;
+    final v = _controller.value;
+    _controller.value = v.copyWith(text: '${v.text} ');
+    _controller.value = v;
   }
 
   @override
@@ -980,11 +997,10 @@ class _SuggestFieldState extends State<_SuggestField> {
             final q = v.text.trim().toLowerCase();
             final List<String> filtered;
             if (q.isEmpty) {
-              filtered = unique.take(8).toList();
+              filtered = unique.toList();
             } else {
               filtered = unique
                   .where((o) => o.toLowerCase().contains(q))
-                  .take(8)
                   .toList();
             }
 
@@ -1680,6 +1696,27 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
 
   final Map<String, List<_RateEntry>> _ratesByKey = {};
 
+  /// Items added with "+ Add New" in this form that are not on the server yet (they are created
+  /// when the purchase is saved). name -> unit. Kept so they show in every line's item dropdown.
+  final Map<String, String> _pendingItems = {};
+
+  List<String> get _itemNames {
+    final names = widget.options.items.map((o) => o.name).toList();
+    final have = names.map((n) => n.trim().toLowerCase()).toSet();
+    for (final n in _pendingItems.keys) {
+      if (!have.contains(n.trim().toLowerCase())) names.add(n);
+    }
+    return names;
+  }
+
+  String? _pendingUnit(String name) {
+    final k = name.trim().toLowerCase();
+    for (final e in _pendingItems.entries) {
+      if (e.key.trim().toLowerCase() == k) return e.value;
+    }
+    return null;
+  }
+
   static String _rateKey(String name, String size) =>
       '${name.trim().toLowerCase()}|${size.trim().toLowerCase()}';
 
@@ -1987,6 +2024,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
               ...l.extra,
               'itemName': l.item.text.trim(),
               if (l.size.text.trim().isNotEmpty) 'size': l.size.text.trim(),
+              'unit': _isPiece(l) ? 'piece' : 'kg',
               'noOfBirds': l.birdsV,
               'kgs': l.kgV,
               'rate': l.rateV,
@@ -2046,6 +2084,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
               ...l.extra,
               'itemName': l.item.text.trim(),
               if (l.size.text.trim().isNotEmpty) 'size': l.size.text.trim(),
+              'unit': _isPiece(l) ? 'piece' : 'kg',
               'noOfBirds': l.birdsV,
               'totalKg': l.kgV,
               if (l.rate.text.trim().isNotEmpty) 'ratePerKg': l.rateV,
@@ -2075,7 +2114,20 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       if (_isEdit) {
         await PurchaseEntryService.update(widget.channel, _e!.id, body);
       } else {
-        final invoice = await PurchaseEntryService.create(widget.channel, body);
+        final created = await PurchaseEntryService.create(
+          widget.channel,
+          body,
+          summary: '${_party.trim()} · ₹${amount.toStringAsFixed(2)}',
+          // A purchase made from a driver's entry / driver expenses must be sent now.
+          allowDraft: widget.driverDraftId == null && _driverExpenseIds.isEmpty,
+        );
+        if (created.queued) {
+          if (!mounted) return;
+          _toast('No internet: saved as a draft. It will be sent automatically.');
+          Navigator.of(context).pop(true);
+          return;
+        }
+        final invoice = created.invoice;
         if (_shareAfterSave) {
           try {
             await PurchaseMemoService.share(PurchaseEntry.fromJson({
@@ -2162,6 +2214,59 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     );
   }
 
+  bool _isPiece(_LineCtl l) => l.extra['unit'] == 'piece';
+
+  /// Switch a line between Kg and Piece (same as the web Kg / Pc toggle).
+  /// Pieces have no load / box weights, so those are cleared.
+  void _setUnit(_LineCtl l, String unit) {
+    if ((unit == 'piece') == _isPiece(l)) return;
+    setState(() {
+      l.extra['unit'] = unit;
+      if (unit == 'piece') {
+        l.extra.remove('loadWeight');
+        l.extra.remove('emptyWeight');
+        l.extra.remove('noOfTare');
+      }
+      if (l.newItemName != null) _pendingItems[l.newItemName!] = unit;
+    });
+  }
+
+  Widget _unitToggle(_LineCtl l) {
+    Widget btn(String unit, String label) {
+      final active = (unit == 'piece') == _isPiece(l);
+      return GestureDetector(
+        onTap: () => _setUnit(l, unit),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: active ? Colors.white : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: active ? AppColors.primary : AppColors.textMuted,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: AppColors.bgPage,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [btn('kg', 'Kg'), btn('piece', 'Pc')],
+      ),
+    );
+  }
+
   Widget _discountToggle(_LineCtl l) {
     final perUnitLabel = l.extra['unit'] == 'piece' ? '₹/pc' : '₹/kg';
     Widget btn(String mode, String label) {
@@ -2202,6 +2307,80 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     );
   }
 
+  /// "+ Add New: x" on an item field: ask whether the item is bought by Kg or by Pieces (like the
+  /// web's inline add-item box). The stock item and the typed rate are saved on the server when
+  /// the purchase is saved.
+  Future<void> _addNewItem(_LineCtl l, String name) async {
+    final clean = name.trim();
+    if (clean.isEmpty) return;
+    var unit = 'kg';
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.fromLTRB(
+              20, 4, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Add new item',
+                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+              const SizedBox(height: 4),
+              Text(clean,
+                  style: const TextStyle(
+                      fontSize: 14, color: AppColors.textSecondary)),
+              const SizedBox(height: 16),
+              const Text('Unit',
+                  style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+              const SizedBox(height: 6),
+              SegmentedControl<String>(
+                value: unit,
+                onChanged: (v) => setSheet(() => unit = v),
+                options: const [
+                  SegmentOption(value: 'kg', label: 'Kg'),
+                  SegmentOption(value: 'piece', label: 'Pieces'),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel'),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, unit),
+                    child: const Text('Add item'),
+                  ),
+                ),
+              ]),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (picked == null) {
+      // Cancelled: don't keep the half-typed name in the field.
+      setState(() => l.item.text = '');
+      return;
+    }
+    setState(() {
+      l.item.text = clean;
+      l.newItemName = clean;
+      l.extra['unit'] = picked;
+      _pendingItems[clean] = picked;
+      l.rateEdited = true; // keep whatever rate the user types
+    });
+    _toast('New item "$clean" will be added when you save');
+  }
+
   Widget _lineCard(int i) {
     final l = _lines[i];
     final perUnitLabel = l.extra['unit'] == 'piece' ? '₹/pc' : '₹/kg';
@@ -2221,6 +2400,8 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                 Text('Item ${i + 1}',
                     style: const TextStyle(
                         fontWeight: FontWeight.w700, fontSize: 13)),
+                const SizedBox(width: 10),
+                _unitToggle(l),
                 const Spacer(),
                 if (_lines.length > 1)
                   IconButton(
@@ -2234,13 +2415,20 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
             _SuggestField(
               label: 'Item',
               initial: l.item.text,
-              options: widget.options.items.map((o) => o.name).toList(),
+              options: _itemNames,
               onChanged: (v) {
                 setState(() {
                   l.item.text = v;
+                  if (l.newItemName != null &&
+                      v.trim().toLowerCase() != l.newItemName!.toLowerCase()) {
+                    l.newItemName = null;
+                    l.extra.remove('unit');
+                  }
+                  final pu = _pendingUnit(v);
+                  if (pu != null) l.extra['unit'] = pu;
                   final trimmed = v.trim().toLowerCase();
-                  final matched = widget.options.items.any(
-                    (o) => o.name.trim().toLowerCase() == trimmed,
+                  final matched = _itemNames.any(
+                    (o) => o.trim().toLowerCase() == trimmed,
                   );
                   if (!matched) return;
                   l.rateEdited = false;
@@ -2250,10 +2438,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   }
                 });
               },
-              onAddNew: (v) {
-                setState(() => l.item.text = v);
-                _toast('New item "$v" added');
-              },
+              onAddNew: (v) => _addNewItem(l, v),
             ),
             const SizedBox(height: 10),
             Row(children: [
@@ -2263,14 +2448,16 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
             ]),
             const SizedBox(height: 10),
             Row(children: [
-              Expanded(child: _numField(l.kg, 'Weight (kg)')),
+              Expanded(
+                  child: _numField(l.kg,
+                      _isPiece(l) ? 'Pieces (pc)' : 'Weight (kg)')),
               const SizedBox(width: 10),
               Expanded(
                 child: TextField(
                   controller: l.rate,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Rate (₹/kg)'),
+                  decoration: InputDecoration(labelText: 'Rate ($perUnitLabel)'),
                   onChanged: (_) => setState(() => l.rateEdited = true),
                 ),
               ),
@@ -2510,6 +2697,8 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                       color: AppColors.textSecondary,
                     ),
                   ),
+                  const SizedBox(width: 10),
+                  _unitToggle(l),
                   const Spacer(),
                   if (_lines.length > 1)
                     IconButton(
@@ -2528,13 +2717,20 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   _SuggestField(
                     label: 'Item name',
                     initial: l.item.text,
-                    options: widget.options.items.map((o) => o.name).toList(),
+                    options: _itemNames,
                     onChanged: (v) {
                       setState(() {
                         l.item.text = v;
+                        if (l.newItemName != null &&
+                            v.trim().toLowerCase() != l.newItemName!.toLowerCase()) {
+                          l.newItemName = null;
+                          l.extra.remove('unit');
+                        }
+                        final pu = _pendingUnit(v);
+                        if (pu != null) l.extra['unit'] = pu;
                         final trimmed = v.trim().toLowerCase();
-                        final matched = widget.options.items.any(
-                          (o) => o.name.trim().toLowerCase() == trimmed,
+                        final matched = _itemNames.any(
+                          (o) => o.trim().toLowerCase() == trimmed,
                         );
                         if (!matched) return;
                         l.rateEdited = false;
@@ -2542,10 +2738,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                         if (r != null) l.rate.text = _qty(r);
                       });
                     },
-                    onAddNew: (v) {
-                      setState(() => l.item.text = v);
-                      _toast('New item "$v" added');
-                    },
+                    onAddNew: (v) => _addNewItem(l, v),
                   ),
                   const SizedBox(height: 10),
                   Row(children: [
@@ -2556,7 +2749,9 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   const SizedBox(height: 10),
                   Row(children: [
                     Expanded(
-                        flex: 3, child: _numField(l.kg, 'Weight (kg)')),
+                        flex: 3,
+                        child: _numField(l.kg,
+                            _isPiece(l) ? 'Pieces (pc)' : 'Weight (kg)')),
                     const SizedBox(width: 10),
                     Expanded(
                       flex: 4,
@@ -2564,23 +2759,25 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                         controller: l.rate,
                         keyboardType: const TextInputType.numberWithOptions(
                             decimal: true),
-                        decoration:
-                            const InputDecoration(labelText: 'Rate (₹/kg)'),
+                        decoration: InputDecoration(
+                            labelText: 'Rate ($perUnitLabel)'),
                         onChanged: (_) =>
                             setState(() => l.rateEdited = true),
                       ),
                     ),
                   ]),
                   const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () => _openWeights(l),
-                    icon: const Icon(Icons.scale_rounded, size: 18),
-                    label: const Text('Weights (load / box)'),
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: const Size.fromHeight(44),
+                  if (!_isPiece(l)) ...[
+                    OutlinedButton.icon(
+                      onPressed: () => _openWeights(l),
+                      icon: const Icon(Icons.scale_rounded, size: 18),
+                      label: const Text('Weights (load / box)'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size.fromHeight(44),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 10),
+                    const SizedBox(height: 10),
+                  ],
                   Row(children: [
                     Expanded(
                       child: TextField(

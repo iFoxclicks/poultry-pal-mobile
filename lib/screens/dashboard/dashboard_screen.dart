@@ -16,7 +16,9 @@ import '../receipts/receipts_payments_screen.dart';
 import '../dues/dues_screen.dart';
 import '../settings/settings_screen.dart';
 import '../orders/cashier_orders_screen.dart';
+import '../inter_channel/inter_channel_screen.dart';
 import '../rates/rate_master_screen.dart';
+import '../group_master/group_master_screen.dart';
 import '../purchase/purchase_screen.dart';
 import '../wholesale/wholesale_screen.dart';
 
@@ -357,9 +359,15 @@ class _HomeTabState extends State<_HomeTab> {
             ],
           ),
         ),
-        if (user?.isCashier == true) ...[
+        // Retail cashier: retail customers' orders. Wholesale accountant:
+        // wholesale customers' orders (the server returns only that desk's orders).
+        if (user?.isCashier == true || user?.isAccountant == true) ...[
           const SizedBox(width: 8),
           const OrdersBell(),
+          // Entries filled by the other channel (wholesale sale <-> retail purchase)
+          // waiting for this desk to accept — same flow as the web bell.
+          const SizedBox(width: 8),
+          const InterChannelBell(),
         ],
         const SizedBox(width: 8),
         Material(
@@ -1266,6 +1274,16 @@ class _QuickActions extends StatelessWidget {
         () => Navigator.of(context)
             .push(MaterialPageRoute(builder: (_) => const RateMasterScreen())),
       ),
+      // Group Master: same roles as the web (admin + retail cashier).
+      if (context.read<AuthProvider>().user?.isAdmin == true ||
+          context.read<AuthProvider>().user?.isCashier == true)
+        _QuickAction(
+          Icons.layers_rounded,
+          'Groups',
+          AppColors.purple,
+          () => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => const GroupMasterScreen())),
+        ),
     ];
 
     // Hide anything that already has a tab in the bottom navigation

@@ -19,6 +19,13 @@ String _fmtKg(double v) =>
 String _itemTitle(OrderItem i) =>
     '${i.itemName != null ? '${i.itemName} · ' : ''}${i.birdType}${i.size != null ? ' ${i.size}' : ''}';
 
+/// Quantity line for an item: birds / kg / boxes, whichever were entered.
+String _itemQty(OrderItem i) => i.qtyText;
+
+/// "SKIN · 5 kg" for retail, "40 birds · 60 kg · 2 box" for wholesale.
+String _itemDetail(OrderItem i) =>
+    [if (i.cut.isNotEmpty) i.cut, _itemQty(i)].where((s) => s.isNotEmpty).join(' · ');
+
 bool _isActive(String s) => s == 'pending' || s == 'accepted' || s == 'ready';
 
 String _count(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
@@ -197,7 +204,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     HapticFeedback.mediumImpact();
     setState(() => _cart.add(item));
     _snack(
-      'Added · ${_itemTitle(item)} · ${_fmtKg(item.kg)} kg',
+      'Added · ${_itemTitle(item)} · ${_itemQty(item)}',
       icon: Icons.check_circle_rounded,
     );
   }
@@ -286,8 +293,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           birdType: template.birdType,
           size: template.size,
           cut: template.cut,
-          birds: 0,
+          birds: template.birds,
           kg: template.kg,
+          boxes: template.boxes,
         )));
     _snack(
       'Added again · ${_itemTitle(template)}',
@@ -303,11 +311,24 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
     try {
       final placed = List.of(_cart);
-      final no = await OrderService.placeOrder(
+      final res = await OrderService.placeOrder(
         placed,
         note: _noteCtrl.text.trim(),
       );
+      final no = res.orderNo;
       if (!mounted) return;
+
+      if (res.queued) {
+        // No internet: the order is kept on the phone and placed automatically later.
+        HapticFeedback.heavyImpact();
+        setState(() {
+          _cart.clear();
+          _noteCtrl.clear();
+        });
+        _snack('No internet: order saved as a draft. It will be placed automatically.',
+            icon: Icons.cloud_off_rounded);
+        return;
+      }
 
       _Prefs.rememberRecent(placed);
       HapticFeedback.heavyImpact();
@@ -360,6 +381,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
 
     final hasCart = _cart.isNotEmpty;
     final totalKg = _cart.fold<double>(0, (s, i) => s + i.kg);
+    final totalBirds = _cart.fold<int>(0, (s, i) => s + i.birds);
 
     return Scaffold(
       backgroundColor: AppColors.bgPage,
@@ -418,7 +440,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 22, 16, 0),
                 child: _SectionHeader(
                   title: 'Pick a bird',
-                  subtitle: 'Tap a card to choose size, cut and weight',
+                  subtitle: (_options?.isWholesale ?? false)
+                      ? 'Tap a card to choose size, birds, weight and boxes'
+                      : 'Tap a card to choose size, cut and weight',
                   trailing: (_options == null || _loadingOptions)
                       ? null
                       : Container(
@@ -463,6 +487,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           ? _CheckoutBar(
               count: _cart.length,
               totalKg: totalKg,
+              totalBirds: totalBirds,
               submitting: _submitting,
               onCheckout: _checkout,
             )
@@ -938,7 +963,7 @@ class _RecentCard extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               Text(
-                '${item.cut} · ${_fmtKg(item.kg)} kg',
+                _itemDetail(item),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -1256,7 +1281,7 @@ class _CartSection extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  '${items[i].cut} · ${_fmtKg(items[i].kg)} kg',
+                                  _itemDetail(items[i]),
                                   style: const TextStyle(
                                       fontSize: 12,
                                       color: AppColors.textMuted),
@@ -1317,11 +1342,13 @@ class _CartSection extends StatelessWidget {
 class _CheckoutBar extends StatelessWidget {
   final int count;
   final double totalKg;
+  final int totalBirds;
   final bool submitting;
   final VoidCallback onCheckout;
   const _CheckoutBar({
     required this.count,
     required this.totalKg,
+    this.totalBirds = 0,
     required this.submitting,
     required this.onCheckout,
   });
@@ -1365,7 +1392,11 @@ class _CheckoutBar extends StatelessWidget {
                     ),
                   ),
                   Text(
-                    '${_fmtKg(totalKg)} kg',
+                    totalBirds > 0
+                        ? (totalKg > 0
+                            ? '$totalBirds birds · ${_fmtKg(totalKg)} kg'
+                            : '$totalBirds birds')
+                        : '${_fmtKg(totalKg)} kg',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
@@ -1417,7 +1448,12 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
   String? _cut;
   final _nameCtrl = TextEditingController();
   final _kgCtrl = TextEditingController();
+  final _birdsCtrl = TextEditingController();
+  final _boxesCtrl = TextEditingController();
   String? _error;
+
+  // Wholesale customers order live birds: no cut, but birds / kg / boxes.
+  bool get _wholesale => widget.options.isWholesale;
 
   @override
   void initState() {
@@ -1439,10 +1475,14 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
   void dispose() {
     _nameCtrl.dispose();
     _kgCtrl.dispose();
+    _birdsCtrl.dispose();
+    _boxesCtrl.dispose();
     super.dispose();
   }
 
   double get _kg => double.tryParse(_kgCtrl.text.trim()) ?? 0;
+  int get _birds => int.tryParse(_birdsCtrl.text.trim()) ?? 0;
+  int get _boxes => int.tryParse(_boxesCtrl.text.trim()) ?? 0;
 
   void _setKg(double v) {
     final clamped = v < 0 ? 0.0 : v;
@@ -1460,13 +1500,20 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
       HapticFeedback.heavyImpact();
       return setState(() => _error = 'Choose a size');
     }
-    if (_cut == null) {
-      HapticFeedback.heavyImpact();
-      return setState(() => _error = 'Choose a cut');
-    }
-    if (_kg <= 0) {
-      HapticFeedback.heavyImpact();
-      return setState(() => _error = 'Enter the weight in kg');
+    if (_wholesale) {
+      if (_birds <= 0 && _kg <= 0) {
+        HapticFeedback.heavyImpact();
+        return setState(() => _error = 'Enter the number of birds or the weight in kg');
+      }
+    } else {
+      if (_cut == null) {
+        HapticFeedback.heavyImpact();
+        return setState(() => _error = 'Choose a cut');
+      }
+      if (_kg <= 0) {
+        HapticFeedback.heavyImpact();
+        return setState(() => _error = 'Enter the weight in kg');
+      }
     }
     final name = _nameCtrl.text.trim();
     _Prefs.rememberLast(widget.bird.name, size: _size, cut: _cut);
@@ -1477,9 +1524,10 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
         birdType: widget.bird.name,
         // "Standard" = the un-sized stock item; the order carries no size.
         size: _size == 'Standard' ? null : _size,
-        cut: _cut!,
-        birds: 0,
+        cut: _wholesale ? '' : _cut!,
+        birds: _wholesale ? _birds : 0,
         kg: _kg,
+        boxes: _wholesale ? _boxes : 0,
       ),
     );
   }
@@ -1488,9 +1536,10 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
   Widget build(BuildContext context) {
     final b = widget.bird;
 
-    final cutStep = b.sizes.isNotEmpty ? 2 : 1;
-    final nameStep = b.sizes.isNotEmpty ? 3 : 2;
-    final weightStep = b.sizes.isNotEmpty ? 4 : 3;
+    var step = b.sizes.isNotEmpty ? 1 : 0;
+    final cutStep = _wholesale ? 0 : ++step;
+    final nameStep = ++step;
+    final weightStep = ++step;
 
     return Container(
       decoration: BoxDecoration(
@@ -1580,35 +1629,38 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
                 ),
               ),
 
-            // ── 2. Cut ───────────────────────────────────────────
-            _SheetSection(
-              step: cutStep,
-              title: 'Cut',
-              child: Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final c in widget.options.cuts)
-                    _Chip(
-                      label: c,
-                      selected: _cut == c,
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        setState(() {
-                          _cut = c;
-                          _error = null;
-                        });
-                      },
-                    ),
-                ],
+            // ── 2. Cut (retail only) ─────────────────────────────
+            if (!_wholesale)
+              _SheetSection(
+                step: cutStep,
+                title: 'Cut',
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final c in widget.options.cuts)
+                      _Chip(
+                        label: c,
+                        selected: _cut == c,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setState(() {
+                            _cut = c;
+                            _error = null;
+                          });
+                        },
+                      ),
+                  ],
+                ),
               ),
-            ),
 
             // ── 3. Item name ─────────────────────────────────────
             _SheetSection(
               step: nameStep,
               title: 'Item name',
-              subtitle: 'Optional — the shop sees this name when cutting your order',
+              subtitle: _wholesale
+                  ? 'Optional — the shop sees this name with your order'
+                  : 'Optional — the shop sees this name when cutting your order',
               child: TextField(
                 controller: _nameCtrl,
                 maxLength: 100,
@@ -1638,10 +1690,44 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
             // ── 4. Weight ────────────────────────────────────────
             _SheetSection(
               step: weightStep,
-              title: 'Weight',
+              title: _wholesale ? 'Quantity' : 'Weight',
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (_wholesale) ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _birdsCtrl,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            onChanged: (_) => setState(() => _error = null),
+                            decoration: const InputDecoration(
+                              labelText: 'No. of birds',
+                              hintText: '0',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: TextField(
+                            controller: _boxesCtrl,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            onChanged: (_) => setState(() => _error = null),
+                            decoration: const InputDecoration(
+                              labelText: 'No. of box',
+                              hintText: '0',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   Row(
                     children: [
                       _RoundBtn(
@@ -2405,7 +2491,11 @@ class _OrderCard extends StatelessWidget {
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              order.items[i].cut,
+                              order.items[i].cut.isNotEmpty
+                                  ? order.items[i].cut
+                                  : (order.items[i].boxes > 0
+                                      ? '${order.items[i].boxes} box'
+                                      : ''),
                               style: const TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textMuted),

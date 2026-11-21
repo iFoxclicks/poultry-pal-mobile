@@ -15,6 +15,7 @@ import '../../services/driver_slip_service.dart';
 import '../../services/offline_queue.dart';
 import '../auth/login_screen.dart';
 import 'driver_purchase_view.dart';
+import 'dead_birds_sheet.dart';
 
 String _iso(DateTime d) =>
     '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -320,6 +321,11 @@ class _DriverPurchaseScreenState extends State<DriverPurchaseScreen> {
     }
   }
 
+  Future<void> _dead(DriverDraft e) async {
+    await showPurchaseDeadSheet(context, e);
+    if (mounted) _load();
+  }
+
   Widget _tile(DriverDraft e) {
     final p = _pill(e);
     final itemNames = e.items.map((i) => i.itemName).toSet().join(', ');
@@ -394,6 +400,20 @@ class _DriverPurchaseScreenState extends State<DriverPurchaseScreen> {
               children: [
                 Flexible(child: StatusPill(label: p.$1, fg: p.$2, bg: p.$3)),
                 const Spacer(),
+                if (!e.isRejected && e.status != 'cancelled')
+                  TextButton.icon(
+                    onPressed: () => _dead(e),
+                    icon: const Icon(Icons.warning_amber_rounded, size: 18),
+                    label: Text((e.deadAtFarm + e.deadInTransit) > 0
+                        ? 'Dead: ${_qty(e.deadAtFarm + e.deadInTransit)}'
+                        : 'Dead birds'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: (e.deadAtFarm + e.deadInTransit) > 0
+                          ? AppColors.red
+                          : AppColors.textSecondary,
+                    ),
+                  ),
                 if (e.isPending && !e.isReceived) ...[
                   IconButton(
                     tooltip: 'Edit',

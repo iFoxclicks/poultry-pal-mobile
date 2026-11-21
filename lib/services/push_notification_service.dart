@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show kIsWeb, kDebugMode, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'api_client.dart';
 import '../main.dart' show rootScaffoldMessengerKey;
 
@@ -15,6 +16,32 @@ class PushNotificationService {
   // certificates → "Key pair". Required for getToken() to work on web;
   // without it, getToken() silently returns null on Chrome/web builds.
   static const String _webVapidKey = 'BEqbnHI9UFFAFDYXISacAb2C8u_BKLVYEXwCN5_51P-81-szm6DPbThU3EReaaH9Neuw_Jsoj1_KNYSg5g_AzrI';
+
+  static const _prefKey = 'push_enabled';
+  static bool _refreshListening = false;
+
+  /// The user's own on/off choice for this device (Settings screen). Default: on.
+  static Future<bool> isEnabledPref() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefKey) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Settings switch. ON: asks permission if needed and registers this device.
+  /// OFF: removes this device's registration on the server (no more alerts here) and
+  /// hides in-app alert banners. The phone's own permission is not touched.
+  static Future<void> setEnabled(bool on) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_prefKey, on);
+    if (on) {
+      await initAndRegister();
+    } else {
+      await unregister();
+    }
+  }
 
   static String get _platformName {
     if (kIsWeb) return 'web';
@@ -31,6 +58,7 @@ class PushNotificationService {
   /// with the backend so server-side jobs (e.g. low-stock alerts) can
   /// target this device. Call once after login.
   static Future<void> initAndRegister() async {
+    if (!await isEnabledPref()) return; // user turned notifications off in Settings
     await _messaging.requestPermission(
       alert: true,
       badge: true,
@@ -61,7 +89,12 @@ class PushNotificationService {
     await _register(token);
 
     // Re-register if the token rotates (FCM tokens can change).
-    _messaging.onTokenRefresh.listen((newToken) => _register(newToken));
+    if (!_refreshListening) {
+      _refreshListening = true;
+      _messaging.onTokenRefresh.listen((newToken) async {
+        if (await isEnabledPref()) _register(newToken);
+      });
+    }
   }
 
   /// Shows an in-app banner for messages that arrive while the app is open
@@ -69,8 +102,9 @@ class PushNotificationService {
   /// this is independent of registration/tokens and just needs Firebase
   /// to be initialized.
   static void listenForegroundMessages() {
-    FirebaseMessaging.onMessage.listen((RemoteMessage message) {
+    FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
       messageTick.value++;
+      if (!await isEnabledPref()) return; // switched off: no in-app banner
       final title = message.notification?.title ?? 'Notification';
       final body = message.notification?.body ?? '';
       final context = rootScaffoldMessengerKey.currentState;

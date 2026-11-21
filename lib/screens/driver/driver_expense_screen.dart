@@ -628,14 +628,19 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
       if (_receipt.removedIds.isNotEmpty) 'removeReceiptIds': _receipt.removedIds.toList(),
     };
     setState(() => _saving = true);
+    var queued = false;
     try {
       if (widget.existing != null) {
         await DriverExpenseService.update(widget.existing!.id, body);
       } else {
-        await DriverExpenseService.submit(body);
+        queued = await DriverExpenseService.submit(body);
       }
       if (!mounted) return;
-      _toast(widget.existing != null ? 'Expense updated' : 'Sent to the accountant');
+      _toast(widget.existing != null
+          ? 'Expense updated'
+          : (queued
+              ? 'No internet: saved as a draft. It will be sent automatically.'
+              : 'Sent to the accountant'));
       Navigator.of(context).pop(true);
     } catch (e) {
       if (!mounted) return;

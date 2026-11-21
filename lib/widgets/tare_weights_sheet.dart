@@ -122,8 +122,12 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
   late double _cLoad = widget.carryLoad;
   late double _cBirds = widget.carryBirds;
   late double _cNoOfBox = widget.carryNoOfBox;
-  // ON by default: this is the "single box weight × number of boxes" mode.
-  bool _multiply = true;
+  // Load and Box weight each have their own switch. ON = the value typed is
+  // for ONE box and is multiplied by No. of Box; OFF = the value is the total.
+  // Typical use: Load = total (OFF), Box weight = per box (ON).
+  bool _multiplyLoad = true;
+  bool _multiplyBox = true;
+  bool get _multiply => _multiplyLoad || _multiplyBox;
   int? _focusRow;
 
   @override
@@ -134,9 +138,10 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
     super.dispose();
   }
 
-  double _mult(_WeightRowCtl r) => _multiply ? _tn(r.noOfBox) : 1;
-  double _rowLoad(_WeightRowCtl r) => _tn(r.load) * _mult(r);
-  double _rowBox(_WeightRowCtl r) => _tn(r.box) * _mult(r);
+  double _rowLoad(_WeightRowCtl r) =>
+      _tn(r.load) * (_multiplyLoad ? _tn(r.noOfBox) : 1);
+  double _rowBox(_WeightRowCtl r) =>
+      _tn(r.box) * (_multiplyBox ? _tn(r.noOfBox) : 1);
   double _rowBirds(_WeightRowCtl r) =>
       widget.birdsPerBox ? _tn(r.noOfBox) * _tn(r.perBox) : 0;
 
@@ -149,8 +154,17 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
   double get _totalLive =>
       (_totalLoad - _totalBox) > 0 ? _totalLoad - _totalBox : 0;
 
+  // New row copies No. of Box, Birds/Box and Box weight from the row above,
+  // so for repeated weighings only the Load needs typing.
   void _addRow() => setState(() {
-        _rows.add(_WeightRowCtl());
+        final nr = _WeightRowCtl();
+        if (_rows.isNotEmpty) {
+          final last = _rows.last;
+          nr.noOfBox.text = last.noOfBox.text;
+          nr.perBox.text = last.perBox.text;
+          nr.box.text = last.box.text;
+        }
+        _rows.add(nr);
         _focusRow = _rows.length - 1;
       });
 
@@ -222,8 +236,11 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
         ]),
         Row(children: [
           Expanded(
-              child: _f(r.load, _multiply ? 'Load / box (kg)' : 'Load (kg)',
-                  autofocus: _focusRow == i)),
+              child: _f(r.load, _multiplyLoad ? 'Load / box (kg)' : 'Load total (kg)',
+                  autofocus: _focusRow == i, onSubmitted: (_) {
+            // Done after typing a load = start the next weighing
+            if (last && r.load.text.trim().isNotEmpty) _addRow();
+          })),
           const SizedBox(width: 10),
           Expanded(child: _f(r.noOfBox, 'No. of Box', whole: true)),
         ]),
@@ -238,7 +255,7 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
         const SizedBox(height: 10),
         Row(children: [
           Expanded(
-              child: _f(r.box, _multiply ? 'Box wt / box (kg)' : 'Box (kg)',
+              child: _f(r.box, _multiplyBox ? 'Box wt / box (kg)' : 'Box total (kg)',
                   onSubmitted: (_) {
             if (last) _addRow();
           })),
@@ -246,7 +263,8 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
           Expanded(
               child: _ro('Live (kg)', hasLoad ? _tq(live > 0 ? live : 0) : '-')),
         ]),
-        if (_multiply && (_tn(r.load) > 0 || _tn(r.box) > 0))
+        if ((_multiplyLoad && _tn(r.load) > 0) ||
+            (_multiplyBox && _tn(r.box) > 0))
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Align(
@@ -309,7 +327,9 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
               children: [
                 Text(
                   _multiply
-                      ? "Enter ONE box's load and box weight - each is multiplied by No. of Box. Live = Load − Box."
+                      ? '${_multiplyLoad ? 'Load is per box' : 'Load is total'}, '
+                          '${_multiplyBox ? 'Box weight is per box' : 'Box weight is total'} '
+                          '(per-box values are multiplied by No. of Box). Live = Load − Box.'
                       : 'Add one weighing at a time. Live = Load − Box.',
                   style:
                       const TextStyle(fontSize: 12, color: AppColors.textMuted),
@@ -347,23 +367,47 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
                       ),
                     ]),
                   ),
-                Container(
-                  margin: const EdgeInsets.only(bottom: 10),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: AppColors.border),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: SwitchListTile(
-                    dense: true,
-                    value: _multiply,
-                    onChanged: (v) => setState(() => _multiply = v),
-                    title: const Text('Multiply by No. of Box',
-                        style:
-                            TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                    subtitle: const Text(
-                        'Enter the load and box weight of 1 box; both are multiplied by No. of Box.',
-                        style: TextStyle(fontSize: 11)),
-                  ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(children: [
+                    for (final t in [
+                      (
+                        'Load per box',
+                        _multiplyLoad,
+                        (bool v) => setState(() => _multiplyLoad = v),
+                      ),
+                      (
+                        'Box wt per box',
+                        _multiplyBox,
+                        (bool v) => setState(() => _multiplyBox = v),
+                      ),
+                    ])
+                      Expanded(
+                        child: Container(
+                          margin: EdgeInsets.only(
+                              right: t.$1 == 'Load per box' ? 8 : 0),
+                          padding: const EdgeInsets.only(left: 10),
+                          decoration: BoxDecoration(
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(children: [
+                            Expanded(
+                              child: Text(t.$1,
+                                  style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 12)),
+                            ),
+                            Switch(
+                              value: t.$2,
+                              onChanged: t.$3,
+                              materialTapTargetSize:
+                                  MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ]),
+                        ),
+                      ),
+                  ]),
                 ),
                 for (var i = 0; i < _rows.length; i++) _rowCard(i),
                 Align(

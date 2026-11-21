@@ -15,6 +15,7 @@ import '../../widgets/slip_photos.dart';
 import '../../services/offline_queue.dart';
 import '../auth/login_screen.dart';
 import 'driver_purchase_screen.dart' show pickFromList, SuggestText;
+import 'dead_birds_sheet.dart';
 import 'driver_purchase_view.dart' show parseClock, clockToStr, clock12;
 import 'driver_sale_bill_page.dart';
 import '../../services/sale_bill_service.dart';
@@ -274,6 +275,11 @@ class _DriverSaleScreenState extends State<DriverSaleScreen> {
     }
   }
 
+  Future<void> _dead(DriverSaleDraft e) async {
+    await showSaleDeadSheet(context, e);
+    if (mounted) _load();
+  }
+
   Widget _tile(DriverSaleDraft e) {
     final p = _pill(e);
     final itemNames = e.items.map((i) => i.itemName).toSet().join(', ');
@@ -364,6 +370,21 @@ class _DriverSaleScreenState extends State<DriverSaleScreen> {
                     onPressed: () => Navigator.of(context).push(MaterialPageRoute(
                         builder: (_) =>
                             DriverSaleBillPage(data: SaleBillData.fromDraft(e)))),
+                  ),
+                if (!e.isPayment && !e.isRejected && e.status != 'cancelled')
+                  TextButton.icon(
+                    onPressed: () => _dead(e),
+                    icon: const Icon(Icons.warning_amber_rounded, size: 18),
+                    label: Text((e.mortality > e.deadAtCustomer ? e.mortality : e.deadAtCustomer) > 0
+                        ? 'Dead: ${_qty(e.mortality > e.deadAtCustomer ? e.mortality : e.deadAtCustomer)}'
+                        : 'Dead birds'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor:
+                          (e.mortality > 0 || e.deadAtCustomer > 0)
+                              ? AppColors.red
+                              : AppColors.textSecondary,
+                    ),
                   ),
                 if (e.isPending) ...[
                   IconButton(

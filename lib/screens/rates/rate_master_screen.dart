@@ -8,6 +8,7 @@ import '../../services/auth_provider.dart';
 import '../../services/rate_service.dart';
 import '../../theme.dart';
 import '../../widgets/common.dart';
+import 'rate_calendar_screen.dart';
 import 'reprice_sheet.dart';
 
 // Set / edit the day's rate for each item. Same data as the web Rate Master:
@@ -131,6 +132,10 @@ class _RateMasterScreenState extends State<RateMasterScreen> {
         for (final i in dirty)
           {'stockId': i.id, 'rate': _parsed(i.id), 'unit': _unit[i.id]},
       ]);
+      if (saved.queued) {
+        _snack('No internet: rates saved as a draft. They will be sent automatically.');
+        return;
+      }
       _snack('Saved ${dirty.length} rate${dirty.length == 1 ? '' : 's'}');
       await _load();
       // A rate that replaced an earlier one: bills made with the old rate can be re-priced.
@@ -143,6 +148,21 @@ class _RateMasterScreenState extends State<RateMasterScreen> {
       _snack('Could not save rates');
     } finally {
       if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _openCalendar() async {
+    final picked = await Navigator.of(context).push<DateTime>(
+      MaterialPageRoute(
+        builder: (_) => RateCalendarScreen(
+          openDate: _date,
+          type: _isAdmin && _type != 'all' ? _type : null,
+        ),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() => _date = picked);
+      _load();
     }
   }
 
@@ -173,7 +193,16 @@ class _RateMasterScreenState extends State<RateMasterScreen> {
   Widget build(BuildContext context) {
     final dirtyCount = _dirtyItems.length;
     return Scaffold(
-      appBar: AppBar(title: const Text('Rate Master')),
+      appBar: AppBar(
+        title: const Text('Rate Master'),
+        actions: [
+          IconButton(
+            tooltip: 'Rate calendar',
+            icon: const Icon(Icons.calendar_month_rounded),
+            onPressed: _openCalendar,
+          ),
+        ],
+      ),
       body: Column(
         children: [
           Padding(

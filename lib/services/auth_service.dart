@@ -16,6 +16,21 @@ class AuthService {
     return AppUser.fromJson(res['user']);
   }
 
+  /// First-time customer sign-up: the shop already added the customer in Party
+  /// Master; the server matches the name, creates the login and signs them in.
+  static Future<AppUser> signupCustomer(String name, String password) async {
+    final res = await ApiClient.post(
+      '/auth/login',
+      {'action': 'customer_signup', 'name': name, 'password': password},
+      auth: false,
+    );
+    if (res['success'] != true) {
+      throw ApiException(res['error'] ?? 'Could not create the account');
+    }
+    await ApiClient.saveToken(res['token']);
+    return AppUser.fromJson(res['user']);
+  }
+
   static Future<AppUser?> tryRestoreSession() async {
     final token = await ApiClient.getToken();
     if (token == null) return null;

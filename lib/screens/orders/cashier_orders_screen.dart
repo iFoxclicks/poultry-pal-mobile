@@ -6,6 +6,8 @@ import 'package:intl/intl.dart';
 import '../../models/models.dart';
 import '../../services/api_client.dart';
 import '../../services/data_services.dart';
+import '../../services/wholesale_service.dart';
+import '../wholesale/wholesale_forms.dart';
 import '../../theme.dart';
 import '../../widgets/common.dart';
 
@@ -81,7 +83,7 @@ class OrderCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      '${i.itemName != null ? '${i.itemName}  ·  ' : ''}${i.birdType}${i.size != null ? ' ${i.size}' : ''}  ·  ${i.cut}',
+                      '${i.itemName != null ? '${i.itemName}  ·  ' : ''}${i.birdType}${i.size != null ? ' ${i.size}' : ''}${i.cut.isNotEmpty ? '  ·  ${i.cut}' : ''}',
                       style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                     ),
                   ),
@@ -89,6 +91,7 @@ class OrderCard extends StatelessWidget {
                     [
                       if (i.birds > 0) '${i.birds} birds',
                       if (i.kg > 0) '${_kg(i.kg)} kg',
+                      if (i.boxes > 0) '${i.boxes} box',
                     ].join('  ·  '),
                     style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
                   ),
@@ -97,9 +100,11 @@ class OrderCard extends StatelessWidget {
             ),
           const SizedBox(height: 2),
           Text(
-            order.totalBirds > 0
-                ? 'Total: ${order.totalBirds} birds  ·  ${_kg(order.totalKg)} kg'
-                : 'Total: ${_kg(order.totalKg)} kg',
+            'Total: ${[
+              if (order.totalBirds > 0) '${order.totalBirds} birds',
+              if (order.totalKg > 0 || order.totalBirds == 0) '${_kg(order.totalKg)} kg',
+              if (order.totalBoxes > 0) '${order.totalBoxes} box',
+            ].join('  ·  ')}',
             style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
           ),
           if (order.note != null) ...[
@@ -251,12 +256,34 @@ class _CashierOrdersScreenState extends State<CashierOrdersScreen> {
     try {
       await OrderService.setStatus(o.id, status);
       await _load(silent: true);
+      if (status == 'accepted' && o.channel != 'wholesale' && mounted) {
+        await _openInvoice(o);
+      }
     } on ApiException catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('Could not update order')));
+      }
+    }
+  }
+
+  /// Opens the wholesale sale form prefilled from the order; saving the
+  /// invoice there marks the order delivered.
+  Future<void> _openInvoice(CustomerOrder o) async {
+    try {
+      final res = await WholesaleService.load();
+      if (!mounted) return;
+      final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) =>
+            WholesaleCashierFormPage(mode: 'cashier', options: res.options, order: o),
+      ));
+      if (saved == true) await _load(silent: true);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Could not open the invoice form')));
       }
     }
   }
@@ -280,9 +307,29 @@ class _CashierOrdersScreenState extends State<CashierOrdersScreen> {
       case 'pending':
         return [btn('Accept', 'accepted'), btn('Reject', 'rejected', primary: false)];
       case 'accepted':
-        return [btn('Mark ready', 'ready')];
+        return [
+          if (o.channel != 'wholesale')
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilledButton(
+                    onPressed: () => _openInvoice(o), child: const Text('Create invoice')),
+              ),
+            ),
+          btn('Mark ready', 'ready', primary: o.channel == 'wholesale'),
+        ];
       case 'ready':
-        return [btn('Mark completed', 'completed')];
+        return [
+          if (o.channel != 'wholesale')
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: FilledButton(
+                    onPressed: () => _openInvoice(o), child: const Text('Create invoice')),
+              ),
+            ),
+          btn('Mark completed', 'completed', primary: o.channel == 'wholesale'),
+        ];
       default:
         return const [];
     }

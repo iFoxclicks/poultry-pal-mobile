@@ -123,6 +123,7 @@ class WsAccount {
 class WsGroup {
   final String party;
   final String slot;
+  final String itemCode;
   final String itemName;
   final String unit; // kg | piece
   final String stockType;
@@ -132,6 +133,7 @@ class WsGroup {
   const WsGroup({
     required this.party,
     required this.slot,
+    this.itemCode = '',
     required this.itemName,
     this.unit = 'kg',
     this.stockType = '',
@@ -142,6 +144,7 @@ class WsGroup {
   factory WsGroup.fromJson(Map<String, dynamic> j) => WsGroup(
         party: asString(j['party']),
         slot: asString(j['slot'], 'slot1'),
+        itemCode: asString(j['itemCode']),
         itemName: asString(j['itemName']),
         unit: asString(j['unit'], 'kg') == 'piece' ? 'piece' : 'kg',
         stockType: asString(j['stockType']),
@@ -604,5 +607,8 @@ class RepriceResult {
 class RateSaveResult {
   final String date;
   final List<RateChange> changes;
-  const RateSaveResult({required this.date, required this.changes});
+
+  /// True when there was no internet and the rates were kept as a draft.
+  final bool queued;
+  const RateSaveResult({required this.date, required this.changes, this.queued = false});
 }

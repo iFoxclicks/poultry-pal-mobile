@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../models/driver_sale_models.dart';
+import '../../models/models.dart' show CustomerOrder, OrderItem;
 import '../../models/wholesale_models.dart';
 import '../../services/api_client.dart';
 import '../../services/driver_sale_service.dart';
 import '../../services/wholesale_service.dart';
+import '../../services/group_master_service.dart';
+import '../../models/group_master_models.dart';
+import '../group_master/group_item_sheet.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/search_picker.dart';
 import '../../widgets/tare_weights_sheet.dart';
 
 // Forms for the two wholesale pages:
@@ -46,12 +51,16 @@ Widget _numField(
   bool readOnly = false,
   String? helper,
   String? prefix,
+  FocusNode? focusNode,
+  ValueChanged<String>? onSubmitted,
 }) =>
     TextField(
       controller: c,
+      focusNode: focusNode,
       readOnly: readOnly,
       keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
       onChanged: onChanged,
+      onSubmitted: onSubmitted,
       decoration: InputDecoration(
         labelText: label,
         helperText: helper,
@@ -116,6 +125,7 @@ Widget _customerPicker({
   required TextEditingController newName,
   required ValueChanged<String> onPicked,
   required VoidCallback onCancelNew,
+  VoidCallback? onSaveNew,
   String label = 'Customer',
 }) {
   if (adding) {
@@ -125,28 +135,40 @@ Widget _customerPicker({
         textCapitalization: TextCapitalization.words,
         decoration: InputDecoration(labelText: 'New $label name'),
       ),
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(onPressed: onCancelNew, child: const Text('Pick an existing customer')),
-      ),
+      const SizedBox(height: 10),
+      if (onSaveNew != null)
+        Row(children: [
+          Expanded(
+            child: OutlinedButton(
+              onPressed: onCancelNew,
+              child: const Text('Existing customer'),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: onSaveNew,
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text('Save customer'),
+            ),
+          ),
+        ])
+      else
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(onPressed: onCancelNew, child: const Text('Pick an existing customer')),
+        ),
     ]);
   }
   final names = [for (final c in customers) c.name];
   if (value.isNotEmpty && !names.contains(value)) names.insert(0, value);
-  return DropdownButtonFormField<String>(
+  return SearchPickerField(
+    label: label,
     value: value.isEmpty ? null : value,
-    isExpanded: true,
-    decoration: InputDecoration(labelText: label),
-    items: [
-      for (final n in names) DropdownMenuItem<String>(value: n, child: Text(n)),
-      const DropdownMenuItem<String>(
-        value: _newCustomerKey,
-        child: Text('+ Add new customer', style: TextStyle(color: AppColors.primary)),
-      ),
-    ],
-    onChanged: (v) {
-      if (v != null) onPicked(v);
-    },
+    options: names,
+    addLabel: 'Add new customer',
+    addValue: _newCustomerKey,
+    onChanged: onPicked,
   );
 }
 
@@ -251,11 +273,14 @@ class WholesaleCashierFormPage extends StatefulWidget {
   final String mode;
   final WholesaleOptions options;
   final WholesaleEntry? editing;
+  /// Customer order this invoice is being made for (prefills the form).
+  final CustomerOrder? order;
   const WholesaleCashierFormPage({
     super.key,
     required this.mode,
     required this.options,
     this.editing,
+    this.order,
   });
 
   @override
@@ -276,9 +301,16 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
   DateTime? _due;
   final Map<String, TextEditingController> _qtyCtl = {};
   final Map<String, TextEditingController> _rateCtl = {};
+  final Map<String, FocusNode> _qtyFocus = {};
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
+  String? _pickedItem; // item chosen by code/name search: list shows only this one
+  bool _onlyEntered = false; // "Entered" filter: only items with a quantity
+  final Set<String> _rateOpen = {}; // items whose rate-override box is open
   bool _saving = false;
 
-  WholesaleOptions get _o => widget.options;
+  WholesaleOptions? _optOverride; // refreshed after adding a Group Master item
+  WholesaleOptions get _o => _optOverride ?? widget.options;
   bool get _isEdit => widget.editing != null;
 
   @override
@@ -301,13 +333,58 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
         _rateCtl[g.itemName] =
             TextEditingController(text: g.rate > 0 ? _qty(g.rate) : '');
       }
+    } else if (widget.order != null) {
+      _prefillFromOrder(widget.order!);
+    }
+  }
+
+  /// Fills customer, slot and quantities from the accepted customer order.
+  void _prefillFromOrder(CustomerOrder ord) {
+    final c = _o.customerByName(ord.customerName);
+    if (c == null) {
+      _phone.text = ord.customerPhone ?? '';
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _snack('Select the customer to fill the order items');
+      });
+      return;
+    }
+    _customer = c.name;
+    _phone.text = c.phone;
+    _adjust.text = c.rateAdjustment != 0 ? _qty(c.rateAdjustment) : '';
+    bool nameMatches(WsGroup g, dynamic it) {
+      final n = g.itemName.trim().toLowerCase();
+      final a = (it.itemName ?? '').toString().trim().toLowerCase();
+      final b = it.birdType.toString().trim().toLowerCase();
+      return n == a || n == b;
+    }
+    final mine = _o.groups.where((g) => g.party == _customer).toList();
+    for (final it in ord.items) {
+      for (final g in mine) {
+        if (nameMatches(g, it)) {
+          _slot = g.slot;
+          break;
+        }
+      }
+    }
+    for (final it in ord.items) {
+      for (final g in mine.where((g) => g.slot == _slot)) {
+        if (nameMatches(g, it)) {
+          final q = it.kg > 0 ? it.kg : it.birds.toDouble();
+          if (q > 0) _q(g.itemName).text = _qty(q);
+          break;
+        }
+      }
     }
   }
 
   @override
   void dispose() {
-    for (final c in [_newName, _phone, _adjust, _paid, ..._qtyCtl.values, ..._rateCtl.values]) {
+    _tick.dispose();
+    for (final c in [_newName, _phone, _adjust, _paid, _search, ..._qtyCtl.values, ..._rateCtl.values]) {
       c.dispose();
+    }
+    for (final n in [_searchFocus, ..._qtyFocus.values]) {
+      n.dispose();
     }
     super.dispose();
   }
@@ -315,12 +392,98 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
   List<WsGroup> get _groups =>
       _o.groups.where((g) => g.party == _customer && g.slot == _slot).toList();
 
+  /// Items shown in the list: the item picked by code, else those matching the search text.
+  List<WsGroup> get _visibleGroups {
+    final all = _groups;
+    if (_pickedItem != null) return all.where((g) => g.itemName == _pickedItem).toList();
+    final q = _search.text.trim().toLowerCase();
+    return all.where((g) {
+      if (_onlyEntered && asDouble(_qtyCtl[g.itemName]?.text ?? '') <= 0) return false;
+      if (q.isEmpty) return true;
+      return g.itemName.toLowerCase().contains(q) || g.itemCode.trim().toLowerCase().contains(q);
+    }).toList();
+  }
+
+  FocusNode _fn(String k) => _qtyFocus.putIfAbsent(k, () => FocusNode());
+
+  /// Enter on the search box: an exact code (or a single match) is picked and its qty box focused.
+  void _onSearchSubmit([String _ = '']) {
+    final q = _search.text.trim().toLowerCase();
+    if (q.isEmpty) return;
+    final exact = _groups.where((g) => g.itemCode.trim().toLowerCase() == q).toList();
+    final matches = _visibleGroups;
+    final WsGroup? target =
+        exact.isNotEmpty ? exact.first : (matches.length == 1 ? matches.first : null);
+    if (target == null) {
+      _snack(matches.isEmpty
+          ? 'No item with code or name "${_search.text.trim()}" in this slot'
+          : 'More than one item matches — type the full code or pick from the list');
+      _searchFocus.requestFocus();
+      return;
+    }
+    setState(() => _pickedItem = target.itemName);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _fn(target.itemName).requestFocus());
+  }
+
+  /// Enter on a quantity box: back to the search box for the next code.
+  void _afterQty([String _ = '']) {
+    if (_pickedItem == null) {
+      FocusScope.of(context).unfocus(); // plain list entry: just close the keyboard
+      return;
+    }
+    setState(() {
+      _pickedItem = null;
+      _search.clear();
+    });
+    _searchFocus.requestFocus();
+  }
+
+  /// Enter / Next on a quantity box in the plain list: jump to the next item's quantity box.
+  void _afterQtyFor(WsGroup g) {
+    if (_pickedItem != null) return _afterQty();
+    final list = _visibleGroups;
+    final i = list.indexWhere((x) => x.itemName == g.itemName);
+    if (i >= 0 && i + 1 < list.length) {
+      _fn(list[i + 1].itemName).requestFocus();
+    } else {
+      FocusScope.of(context).unfocus();
+    }
+  }
+
   TextEditingController _q(String k) => _qtyCtl.putIfAbsent(k, () => TextEditingController());
   TextEditingController _r(String k) => _rateCtl.putIfAbsent(k, () => TextEditingController());
 
   void _clearItems() {
     for (final c in [..._qtyCtl.values, ..._rateCtl.values]) {
       c.clear();
+    }
+    _search.clear();
+    _pickedItem = null;
+    _onlyEntered = false;
+    _rateOpen.clear();
+  }
+
+  /// Web "Add New Customer" Save: create the customer now (so Group Master items can be added
+  /// for them), then select them.
+  Future<void> _saveNewCustomer() async {
+    final name = _newName.text.trim();
+    if (name.isEmpty) {
+      _snack('Enter a new customer name');
+      return;
+    }
+    final phone = _phone.text;
+    try {
+      final saved = await WholesaleService.addCustomer(widget.mode, name);
+      final res = await WholesaleService.load(mode: widget.mode);
+      if (!mounted) return;
+      _optOverride = res.options;
+      setState(() => _adding = false);
+      _newName.clear();
+      _pickCustomer(saved);
+      if (phone.trim().isNotEmpty) _phone.text = phone;
+      _snack('Customer "$saved" added');
+    } catch (e) {
+      if (mounted) _snack(_errText(e, 'Could not add the customer'));
     }
   }
 
@@ -347,28 +510,121 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
     return rm + g.rate + (rm > 0 ? asDouble(_adjust.text) : 0);
   }
 
+  /// Per-item live kg + amount (shared by the row preview and the totals).
+  /// Piece items: meat = pcs * conv/100; kg items: live = qty (Live) or qty*conv.
+  ({double kg, double amount, double rate})? _itemCalc(WsGroup g, String weightType) {
+    final q = asDouble(_qtyCtl[g.itemName]?.text ?? '');
+    if (q <= 0) return null;
+    final override = asDouble(_rateCtl[g.itemName]?.text ?? '');
+    final rate = override > 0 ? override : _computedRate(g);
+    final conv = g.conversionPercent;
+    double live;
+    if (g.unit == 'piece') {
+      if (conv <= 0) return null;
+      final meat = q * (conv / 100);
+      live = weightType == 'Live' ? meat : meat * conv;
+    } else {
+      live = weightType == 'Live' ? q : q * conv;
+    }
+    return (kg: live, amount: live * rate, rate: rate);
+  }
+
   ({double kg, double amount}) _totals() {
     final weightType = _o.customerByName(_customer)?.weightType ?? 'Live';
     var kg = 0.0;
     var amount = 0.0;
     for (final g in _groups) {
-      final q = asDouble(_qtyCtl[g.itemName]?.text ?? '');
-      if (q <= 0) continue;
-      final override = asDouble(_rateCtl[g.itemName]?.text ?? '');
-      final rate = override > 0 ? override : _computedRate(g);
-      final conv = g.conversionPercent;
-      double live;
-      if (g.unit == 'piece') {
-        if (conv <= 0) continue;
-        final meat = q * (conv / 100);
-        live = weightType == 'Live' ? meat : meat * conv;
-      } else {
-        live = weightType == 'Live' ? q : q * conv;
-      }
-      kg += live;
-      amount += live * rate;
+      final c = _itemCalc(g, weightType);
+      if (c == null) continue;
+      kg += c.kg;
+      amount += c.amount;
     }
     return (kg: kg, amount: amount);
+  }
+
+  double _orderQty(OrderItem it) => it.kg > 0 ? it.kg : it.birds.toDouble();
+
+  /// Order items with no Group Master row for the chosen customer + slot.
+  List<OrderItem> get _missingOrderItems {
+    final ord = widget.order;
+    if (ord == null || _isEdit || _customer.isEmpty) return const [];
+    final gs = _groups;
+    return ord.items.where((it) {
+      final a = (it.itemName ?? '').trim().toLowerCase();
+      final b = it.birdType.trim().toLowerCase();
+      return !gs.any((g) {
+        final n = g.itemName.trim().toLowerCase();
+        return n == a || n == b;
+      });
+    }).toList();
+  }
+
+  Widget _missingRow(OrderItem it) {
+    final label = (it.itemName ?? '').trim().isNotEmpty ? it.itemName! : it.birdType;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(children: [
+        Expanded(
+          child: Text('$label · ${it.qtyText} (not in Group Master)',
+              style: const TextStyle(color: AppColors.textMuted)),
+        ),
+        TextButton(onPressed: () => _addMissingItem(it), child: const Text('Add item')),
+      ]),
+    );
+  }
+
+  Future<void> _addMissingItem(OrderItem it) => _openAddItem(it: it);
+
+  /// Add a Group Master item for the chosen customer + slot (same form as the
+  /// web "Add New Item"). When opened from an order line, that line's quantity
+  /// is filled in afterwards.
+  Future<void> _openAddItem({OrderItem? it}) async {
+    if (_customer.isEmpty) {
+      _snack('Select a customer first');
+      return;
+    }
+    GroupMasterData? gm;
+    try {
+      gm = await GroupMasterService.load();
+    } catch (_) {}
+    if (!mounted) return;
+    final fallback = _o.stock.map((s) => s.name).toSet().toList()..sort();
+    final types = (gm != null && gm.stockTypes.isNotEmpty) ? gm.stockTypes : fallback;
+    String? prefillStock;
+    String? prefillName;
+    if (it != null) {
+      prefillName = (it.itemName ?? '').trim().isNotEmpty ? it.itemName!.trim() : it.birdType;
+      for (final t in types) {
+        if (t.toLowerCase() == it.birdType.trim().toLowerCase()) prefillStock = t;
+      }
+    }
+    final saved = await showGroupItemSheet(
+      context,
+      parties: [_customer],
+      stockTypes: types,
+      cuttingNames: gm?.cuttingNames ?? const [],
+      party: _customer,
+      lockParty: true,
+      slot: _slot,
+      lockSlot: true,
+      prefillName: prefillName,
+      prefillStock: prefillStock,
+      suggestedCode: nextItemCode(gm != null
+          ? gm.groups.where((g) => g.party == _customer).map((g) => g.itemCode)
+          : _o.groups.where((g) => g.party == _customer).map((g) => g.itemCode)),
+    );
+    if (saved == null || !mounted) return;
+    try {
+      final res = await WholesaleService.load();
+      if (!mounted) return;
+      setState(() {
+        _optOverride = res.options;
+        if (it != null) _q(saved).text = _qty(_orderQty(it));
+      });
+      _snack('Added "$saved"');
+    } catch (e) {
+      if (mounted) _snack(_errText(e, 'Item added, but the list could not refresh'));
+    }
   }
 
   void _snack(String m) =>
@@ -406,6 +662,7 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
       if (_accountId != null) 'accountId': _accountId,
       if (_due != null) 'dueDate': _iso(_due!),
       'rateAdjust': asDouble(_adjust.text),
+      if (!_isEdit && widget.order != null) 'orderId': widget.order!.id,
     };
     setState(() => _saving = true);
     try {
@@ -413,9 +670,18 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
       if (_isEdit) {
         res = await WholesaleService.update(widget.mode, widget.editing!.id, body);
       } else {
-        res = await WholesaleService.create(widget.mode, body);
+        res = await WholesaleService.create(
+          widget.mode,
+          body,
+          summary: '${_adding ? newName : _customer} · ${items.length} item${items.length == 1 ? '' : 's'}',
+        );
       }
       if (!mounted) return;
+      if (res['queued'] == true) {
+        _snack('No internet: saved as a draft. It will be sent automatically.');
+        Navigator.pop(context, true);
+        return;
+      }
       final warnings = listOf(res, 'warnings');
       _snack(warnings.isNotEmpty
           ? warnings.first.toString()
@@ -430,29 +696,210 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
     }
   }
 
+  /// Compact one-line item: name + rate on the left, quantity box on the right.
+  /// The rate override is hidden behind a small ₹ button (opens by itself when the item has
+  /// no Rate Master rate, or an override is already typed). Rows with a quantity are tinted.
   Widget _itemRow(WsGroup g) {
     final computed = _computedRate(g);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+    final isPiece = g.unit == 'piece';
+    final weightType = _o.customerByName(_customer)?.weightType ?? 'Live';
+    final calc = _itemCalc(g, weightType);
+    final unitWord = isPiece ? 'pc' : 'kg';
+    final qtyV = asDouble(_qtyCtl[g.itemName]?.text ?? '');
+    final entered = qtyV > 0;
+    final hasOverride = (_rateCtl[g.itemName]?.text ?? '').trim().isNotEmpty;
+    final showRate = _rateOpen.contains(g.itemName) || hasOverride || computed <= 0;
+    final String info;
+    if (computed <= 0) {
+      info = 'No Rate Master rate — type a rate';
+    } else if (isPiece) {
+      info = '₹${_qty(_r2(computed))}/kg · by piece'
+          '${g.conversionPercent > 0 ? ' · ${_qty(_r2(g.conversionPercent / 100))} kg/pc' : ''}';
+    } else {
+      info = '₹${_qty(_r2(computed))}/kg';
+    }
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: entered ? AppColors.successLight : Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: entered ? AppColors.success.withOpacity(0.55) : AppColors.border),
+      ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text(g.itemName, style: const TextStyle(fontWeight: FontWeight.w700)),
-        Text(
-          computed > 0
-              ? 'Rate ₹${_qty(_r2(computed))}/kg · ${g.unit == 'piece' ? 'by piece' : 'by kg'}'
-              : 'No Rate Master rate — type a rate',
-          style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-        ),
-        const SizedBox(height: 6),
         Row(children: [
           Expanded(
-            child: _numField(_q(g.itemName), g.unit == 'piece' ? 'Pieces' : 'Qty (kg)',
-                onChanged: (_) => setState(() {})),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(g.itemCode.isEmpty ? g.itemName : '#${g.itemCode} · ${g.itemName}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14)),
+              Text(info,
+                  style: TextStyle(
+                      fontSize: 11,
+                      color: computed <= 0 ? Colors.red : AppColors.textMuted)),
+              if (isPiece && g.conversionPercent <= 0)
+                const Text('Set Conversion % for this piece item',
+                    style: TextStyle(fontSize: 11, color: Colors.red)),
+              if (calc != null)
+                Text('${_qty(_r2(calc.kg))} kg · ₹${_qty(_r2(calc.amount))}',
+                    style: const TextStyle(
+                        fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.primaryDark)),
+            ]),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _numField(_r(g.itemName), 'Rate override', onChanged: (_) => setState(() {})),
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 104,
+            child: TextField(
+              controller: _q(g.itemName),
+              focusNode: _fn(g.itemName),
+              textAlign: TextAlign.center,
+              textInputAction: TextInputAction.next,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              onSubmitted: (_) => _afterQtyFor(g),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: '0',
+                suffixText: unitWord,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Rate override',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(Icons.currency_rupee_rounded,
+                size: 18, color: hasOverride ? AppColors.primary : AppColors.textMuted),
+            onPressed: () => setState(() {
+              if (_rateOpen.contains(g.itemName)) {
+                _rateOpen.remove(g.itemName);
+              } else {
+                _rateOpen.add(g.itemName);
+              }
+            }),
           ),
         ]),
+        if (showRate)
+          Padding(
+            padding: const EdgeInsets.only(top: 8, right: 6),
+            child: TextField(
+              controller: _r(g.itemName),
+              keyboardType: const TextInputType.numberWithOptions(decimal: true),
+              onChanged: (_) => setState(() {}),
+              decoration: const InputDecoration(
+                isDense: true,
+                labelText: 'Rate override (₹/kg)',
+                contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+              ),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  // Full-screen item entry page listens to this; bumped on every setState of the form.
+  final ValueNotifier<int> _tick = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _tick.value++;
+  }
+
+  void _onSearchChanged() => setState(() => _pickedItem = null);
+
+  void _clearSearch() => setState(() {
+        _search.clear();
+        _pickedItem = null;
+      });
+
+  /// Opens the full-screen item entry page (search + all items + running total).
+  Future<void> _openItemEntry() async {
+    await Navigator.of(context).push(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => _ItemEntryPage(host: this),
+    ));
+    if (!mounted) return;
+    setState(() {
+      _search.clear();
+      _pickedItem = null;
+      _onlyEntered = false;
+      _rateOpen.clear();
+    });
+  }
+
+  /// One filled item in the form: name, quantity, amount; tap to edit, ✕ to remove.
+  Widget _enteredRow(WsGroup g) {
+    final isPiece = g.unit == 'piece';
+    final weightType = _o.customerByName(_customer)?.weightType ?? 'Live';
+    final calc = _itemCalc(g, weightType);
+    final q = asDouble(_qtyCtl[g.itemName]?.text ?? '');
+    return InkWell(
+      onTap: _openItemEntry,
+      borderRadius: BorderRadius.circular(10),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(g.itemCode.isEmpty ? g.itemName : '#${g.itemCode} · ${g.itemName}',
+                  style: const TextStyle(fontWeight: FontWeight.w700)),
+              Text('${_qty(_r2(q))} ${isPiece ? 'pc' : 'kg'}'
+                  '${calc != null ? ' · ₹${_qty(_r2(calc.amount))}' : ''}',
+                  style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+            ]),
+          ),
+          IconButton(
+            tooltip: 'Remove',
+            visualDensity: VisualDensity.compact,
+            icon: const Icon(Icons.close_rounded, size: 18),
+            onPressed: () => setState(() {
+              _q(g.itemName).clear();
+              _r(g.itemName).clear();
+            }),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  /// Items with a quantity typed (used by the "Entered" filter and the bottom summary).
+  int get _enteredCount =>
+      _groups.where((g) => asDouble(_qtyCtl[g.itemName]?.text ?? '') > 0).length;
+
+  Widget _filterChips(int total) {
+    final n = _enteredCount;
+    return Wrap(spacing: 8, children: [
+      ChoiceChip(
+        label: Text('All ($total)'),
+        selected: !_onlyEntered,
+        onSelected: (_) => setState(() => _onlyEntered = false),
+      ),
+      ChoiceChip(
+        label: Text('Entered ($n)'),
+        selected: _onlyEntered,
+        onSelected: (_) => setState(() => _onlyEntered = true),
+      ),
+    ]);
+  }
+
+  /// Bottom strip: how many items are filled and the running total, always visible.
+  Widget _summaryStrip(({double kg, double amount}) t) {
+    final n = _enteredCount;
+    return Container(
+      width: double.infinity,
+      color: AppColors.primaryLight,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(children: [
+        Text('$n item${n == 1 ? '' : 's'}',
+            style: const TextStyle(fontWeight: FontWeight.w700)),
+        const SizedBox(width: 12),
+        Text('${_qty(_r2(t.kg))} kg'),
+        const Spacer(),
+        Text(_money(t.amount),
+            style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
       ]),
     );
   }
@@ -477,11 +924,7 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
               newName: _newName,
               onPicked: _pickCustomer,
               onCancelNew: () => setState(() => _adding = false),
-            ),
-            TextField(
-              controller: _phone,
-              keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'Phone'),
+              onSaveNew: _saveNewCustomer,
             ),
             SegmentedControl<String>(
               value: _slot,
@@ -506,8 +949,35 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
             else if (groups.isEmpty)
               const Text('No items set up for this customer and slot (Group Master).',
                   style: TextStyle(color: AppColors.textMuted))
-            else
-              for (final g in groups) _itemRow(g),
+            else ...[
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton.tonalIcon(
+                  onPressed: _openItemEntry,
+                  icon: const Icon(Icons.edit_note_rounded),
+                  label: Text(_enteredCount == 0
+                      ? 'Add items (${groups.length} available)'
+                      : 'Add / edit items (${groups.length} available)'),
+                ),
+              ),
+              if (_enteredCount == 0)
+                const Text('No items added yet',
+                    style: TextStyle(color: AppColors.textMuted))
+              else
+                for (final g in groups)
+                  if (asDouble(_qtyCtl[g.itemName]?.text ?? '') > 0) _enteredRow(g),
+            ],
+            for (final it in _missingOrderItems) _missingRow(it),
+            if (_customer.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () => _openAddItem(),
+                  icon: const Icon(Icons.add_rounded, size: 18),
+                  label: const Text('Add item'),
+                ),
+              ),
           ]),
           _section('Payment', [
             _PaymentFields(
@@ -536,8 +1006,100 @@ class _WholesaleCashierFormPageState extends State<WholesaleCashierFormPage> {
           ),
         ],
       ),
-      bottomNavigationBar: _saveBar(
-          saving: _saving, label: _isEdit ? 'Update sale' : 'Save invoice', onSave: _save),
+      bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
+        _summaryStrip(t),
+        _saveBar(saving: _saving, label: _isEdit ? 'Update sale' : 'Save', onSave: _save),
+      ]),
+    );
+  }
+}
+
+/// Full-screen item entry for the cashier form: search box, All / Entered filter, one compact
+/// line per item, and the running total + Done button at the bottom. It edits the form's own
+/// controllers, so nothing is lost when it closes.
+class _ItemEntryPage extends StatelessWidget {
+  final _WholesaleCashierFormPageState host;
+  const _ItemEntryPage({required this.host});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: host._tick,
+      builder: (context, _, __) {
+        final list = host._visibleGroups;
+        return Scaffold(
+          appBar: AppBar(
+            title: Text(host._customer.isEmpty ? 'Items' : host._customer),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Done')),
+            ],
+          ),
+          body: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: TextField(
+                controller: host._search,
+                focusNode: host._searchFocus,
+                textInputAction: TextInputAction.go,
+                onChanged: (_) => host._onSearchChanged(),
+                onSubmitted: host._onSearchSubmit,
+                decoration: InputDecoration(
+                  labelText: 'Item code or name',
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                  suffixIcon: (host._search.text.isNotEmpty || host._pickedItem != null)
+                      ? IconButton(
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: host._clearSearch,
+                        )
+                      : null,
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: host._filterChips(host._groups.length),
+              ),
+            ),
+            Expanded(
+              child: list.isEmpty
+                  ? Center(
+                      child: Text(
+                        host._onlyEntered
+                            ? 'No quantities entered yet'
+                            : 'No item matches that code or name',
+                        style: const TextStyle(color: AppColors.textMuted),
+                      ),
+                    )
+                  : ListView.builder(
+                      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                      itemCount: list.length,
+                      itemBuilder: (_, i) => host._itemRow(list[i]),
+                    ),
+            ),
+          ]),
+          bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
+            host._summaryStrip(host._totals()),
+            SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: 50,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Done'),
+                  ),
+                ),
+              ),
+            ),
+          ]),
+        );
+      },
     );
   }
 }
@@ -594,7 +1156,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
   DateTime? _due;
   bool _saving = false;
 
-  WholesaleOptions get _o => widget.options;
+  WholesaleOptions? _optOverride; // refreshed after adding a stock item
+  WholesaleOptions get _o => _optOverride ?? widget.options;
   bool get _isEdit => widget.editing != null;
 
   @override
@@ -806,6 +1369,133 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     }
   }
 
+  /// Web "Add New Stock": create a wholesale stock item (name, unit, opening birds / kg)
+  /// without leaving the bill, then pick it in the Type dropdown.
+  Future<void> _addNewStock() async {
+    final name = TextEditingController();
+    final birds = TextEditingController();
+    final kg = TextEditingController();
+    var unit = 'kg';
+    String? error;
+    var busy = false;
+    final newId = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 20, MediaQuery.of(ctx).viewInsets.bottom + 20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Create wholesale stock',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: name,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(
+                    labelText: 'Stock name *',
+                    hintText: 'e.g. Broiler Chicken, Live Birds',
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text('Unit', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                const SizedBox(height: 6),
+                SegmentedControl<String>(
+                  value: unit,
+                  onChanged: (v) => setSheet(() => unit = v),
+                  options: const [
+                    SegmentOption(value: 'kg', label: 'Kg'),
+                    SegmentOption(value: 'birds', label: 'Birds'),
+                    SegmentOption(value: 'pcs', label: 'Pieces'),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  Expanded(child: _numField(birds, 'No. of birds')),
+                  const SizedBox(width: 10),
+                  Expanded(child: _numField(kg, 'Total kg')),
+                ]),
+                const SizedBox(height: 6),
+                const Text(
+                  'Usually created automatically when you purchase birds. Enter the opening quantity only when adding manually.',
+                  style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                ),
+                if (error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(error!, style: const TextStyle(color: AppColors.danger, fontSize: 13)),
+                  ),
+                const SizedBox(height: 16),
+                Row(children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: busy ? null : () => Navigator.pop(ctx),
+                      child: const Text('Cancel'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              if (name.text.trim().isEmpty) {
+                                setSheet(() => error = 'Please enter a stock name');
+                                return;
+                              }
+                              setSheet(() {
+                                busy = true;
+                                error = null;
+                              });
+                              try {
+                                final id = await WholesaleService.addStock(
+                                  name: name.text.trim(),
+                                  unit: unit,
+                                  birds: asDouble(birds.text),
+                                  kg: asDouble(kg.text),
+                                );
+                                if (ctx.mounted) Navigator.pop(ctx, id);
+                              } catch (e) {
+                                setSheet(() {
+                                  busy = false;
+                                  error = _errText(e, 'Could not create the stock');
+                                });
+                              }
+                            },
+                      child: Text(busy ? 'Creating...' : 'Create stock'),
+                    ),
+                  ),
+                ]),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    final created = name.text.trim();
+    name.dispose();
+    birds.dispose();
+    kg.dispose();
+    if (newId == null || !mounted) return;
+    try {
+      final res = await WholesaleService.load(mode: widget.mode);
+      if (!mounted) return;
+      setState(() {
+        _optOverride = res.options;
+        if (newId.isNotEmpty) _stockId = newId;
+        _syncRate();
+      });
+      _snack('Stock "$created" ready');
+    } catch (e) {
+      if (mounted) _snack(_errText(e, 'Stock created, but the list could not refresh'));
+    }
+  }
+
   void _syncRate() {
     final rm = _o.rateForStock(_stockId, _iso(_date));
     if (rm > 0) {
@@ -984,9 +1674,20 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       if (_isEdit) {
         res = await WholesaleService.update(widget.mode, widget.editing!.id, body);
       } else {
-        res = await WholesaleService.create(widget.mode, body);
+        res = await WholesaleService.create(
+          widget.mode,
+          body,
+          summary: _adding ? newName : _customer,
+          // Marking a driver's entry as billed needs the server straight after.
+          allowDraft: widget.driverDraft == null,
+        );
       }
       if (!mounted) return;
+      if (res['queued'] == true) {
+        _snack('No internet: saved as a draft. It will be sent automatically.');
+        Navigator.pop(context, true);
+        return;
+      }
       var msg = res['merged'] == true
           ? 'Added to today’s bill for this customer'
           : (_isEdit ? 'Entry updated' : 'Wholesale entry saved');
@@ -1052,7 +1753,15 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
           _syncRate();
         }),
       ),
-      const SizedBox(height: 12),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: _addNewStock,
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: const Text('Add new stock'),
+        ),
+      ),
+      const SizedBox(height: 4),
       Row(children: [
         Expanded(child: _numField(_birds, 'Birds', onChanged: (_) => setState(() {}))),
         const SizedBox(width: 10),

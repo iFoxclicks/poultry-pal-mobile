@@ -1,6 +1,7 @@
 import '../utils/parsing.dart';
 import '../models/models.dart';
 import 'api_client.dart';
+import 'draft_queue.dart';
 
 class StockService {
   static Future<List<StockItem>> getStock({String? type}) async {
@@ -391,7 +392,8 @@ class VoucherService {
         .toList();
   }
 
-  static Future<void> createVoucher({
+  /// Returns true when there was no internet and the voucher was kept as a draft.
+  static Future<bool> createVoucher({
     required String type,
     required String date,
     required String party,
@@ -400,17 +402,25 @@ class VoucherService {
     required String accountId,
     String? refNo,
     String? narration,
+    bool allowDraft = true,
   }) async {
-    await ApiClient.post('/vouchers', {
-      'type': type,
-      'date': date,
-      'party': party,
-      if (partyId != null && partyId.isNotEmpty) 'partyId': partyId,
-      'amount': amount,
-      'accountId': accountId,
-      if (refNo != null) 'refNo': refNo,
-      if (narration != null) 'narration': narration,
-    });
+    final r = await DraftQueue.post(
+      form: type == 'receipt' ? 'Receipt' : 'Payment',
+      summary: '$party · ₹${amount.toStringAsFixed(2)}',
+      path: '/vouchers',
+      allowDraft: allowDraft,
+      body: {
+        'type': type,
+        'date': date,
+        'party': party,
+        if (partyId != null && partyId.isNotEmpty) 'partyId': partyId,
+        'amount': amount,
+        'accountId': accountId,
+        if (refNo != null) 'refNo': refNo,
+        if (narration != null) 'narration': narration,
+      },
+    );
+    return r.queued;
   }
 
   static Future<void> updateVoucher({
@@ -460,25 +470,36 @@ class ExpenditureService {
     );
   }
 
-  static Future<String> create({
+  /// Returns the bill number; `queued` is true when there was no internet and the
+  /// expense was kept as a draft.
+  static Future<({String billNo, bool queued})> create({
     required String date,
     required String head,
     required double amount,
-    required String accountId,
+    String accountId = '',
+    Map<String, dynamic>? newAccount,
     String? vendor,
     String? notes,
     bool isWholesale = false,
   }) async {
-    final res = await ApiClient.post('/expenditure', {
-      'date': date,
-      'head': head,
-      'amount': amount,
-      'accountId': accountId,
-      if (vendor != null && vendor.isNotEmpty) 'vendor': vendor,
-      'notes': notes ?? '',
-      'isWholesaleExpense': isWholesale,
-    });
-    return asString(res is Map ? res['billNo'] : '');
+    final r = await DraftQueue.post(
+      form: 'Expense',
+      summary: '$head · ₹${amount.toStringAsFixed(2)}',
+      path: '/expenditure',
+      body: {
+        'date': date,
+        'head': head,
+        'amount': amount,
+        if (accountId.isNotEmpty) 'accountId': accountId,
+        if (newAccount != null) 'newAccount': newAccount,
+        if (vendor != null && vendor.isNotEmpty) 'vendor': vendor,
+        'notes': notes ?? '',
+        'isWholesaleExpense': isWholesale,
+      },
+    );
+    if (r.queued) return (billNo: '', queued: true);
+    final res = r.data;
+    return (billNo: asString(res is Map ? res['billNo'] : ''), queued: false);
   }
 
   /// Same as [create] but also returns the new entry's id (needed to link a driver expense to it).
@@ -486,7 +507,8 @@ class ExpenditureService {
     required String date,
     required String head,
     required double amount,
-    required String accountId,
+    String accountId = '',
+    Map<String, dynamic>? newAccount,
     String? vendor,
     String? notes,
     bool isWholesale = false,
@@ -495,7 +517,8 @@ class ExpenditureService {
       'date': date,
       'head': head,
       'amount': amount,
-      'accountId': accountId,
+      if (accountId.isNotEmpty) 'accountId': accountId,
+      if (newAccount != null) 'newAccount': newAccount,
       if (vendor != null && vendor.isNotEmpty) 'vendor': vendor,
       'notes': notes ?? '',
       'isWholesaleExpense': isWholesale,
@@ -540,7 +563,8 @@ class OrderService {
       return BirdTypeOption(name: asString(m['name']), sizes: sizes);
     }).toList();
     final cuts = listOf(res, 'cuts').map((e) => e.toString()).toList();
-    return OrderOptions(birdTypes: types, cuts: cuts);
+    final channel = asString(res['channel']) == 'wholesale' ? 'wholesale' : 'retail';
+    return OrderOptions(birdTypes: types, cuts: cuts, channel: channel);
   }
 
   /// Customer: own orders. Cashier/admin: all orders (optionally by status).
@@ -553,12 +577,21 @@ class OrderService {
         .toList();
   }
 
-  static Future<String> placeOrder(List<OrderItem> items, {String? note}) async {
-    final res = await ApiClient.post('/orders', {
-      'items': items.map((i) => i.toJson()).toList(),
-      if (note != null && note.isNotEmpty) 'note': note,
-    });
-    return asString(res['orderNo']);
+  /// `queued` is true when there was no internet: the order is kept on the phone and
+  /// placed automatically when the internet is back.
+  static Future<({String orderNo, bool queued})> placeOrder(List<OrderItem> items,
+      {String? note}) async {
+    final r = await DraftQueue.post(
+      form: 'Order',
+      summary: '${items.length} item${items.length == 1 ? '' : 's'}',
+      path: '/orders',
+      body: {
+        'items': items.map((i) => i.toJson()).toList(),
+        if (note != null && note.isNotEmpty) 'note': note,
+      },
+    );
+    if (r.queued) return (orderNo: '', queued: true);
+    return (orderNo: asString(r.data['orderNo']), queued: false);
   }
 
   static Future<void> setStatus(String id, String status, {String? staffNote}) async {

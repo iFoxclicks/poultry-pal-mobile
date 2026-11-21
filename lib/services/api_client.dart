@@ -74,14 +74,16 @@ class ApiClient {
   }
 
   static Future<dynamic> post(String path, Map<String, dynamic> body,
-      {bool auth = true}) async {
+      {bool auth = true, Duration? timeout}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
-    final res = await http.post(
+    var req = http.post(
       uri,
       headers: await _headers(auth: auth),
       body: jsonEncode(body),
     );
-    return _handle(res);
+    // Used by the draft queue so a dead connection fails fast instead of hanging.
+    if (timeout != null) req = req.timeout(timeout);
+    return _handle(await req);
   }
 
   static Future<dynamic> patch(String path, Map<String, dynamic> body,

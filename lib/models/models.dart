@@ -11,6 +11,9 @@ class AppUser {
   final String? phone;
   // Only sent for "employee" logins: the employee's designation (e.g. "Driver").
   final String designation;
+  // Only for "customer" logins: 'retail' (orders go to the retail cashier) or
+  // 'wholesale' (orders go to the wholesale accountant).
+  final String channel;
 
   AppUser({
     required this.id,
@@ -19,6 +22,7 @@ class AppUser {
     required this.role,
     this.phone,
     this.designation = '',
+    this.channel = 'retail',
   });
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
@@ -29,6 +33,7 @@ class AppUser {
       role: asString(json['role']),
       phone: asStringOrNull(json['phone']),
       designation: asString(json['designation']),
+      channel: asString(json['channel']) == 'wholesale' ? 'wholesale' : 'retail',
     );
   }
 
@@ -36,6 +41,7 @@ class AppUser {
   bool get isCashier => role == 'retail_cashier';
   bool get isAccountant => role == 'wholesale_accountant';
   bool get isCustomer => role == 'customer';
+  bool get isWholesaleCustomer => isCustomer && channel == 'wholesale';
   bool get isEmployee => role == 'employee';
   // An employee whose designation is "Driver" also gets the Purchase entry tab.
   bool get isDriver => isEmployee && designation.trim().toLowerCase() == 'driver';
@@ -632,9 +638,10 @@ class OrderItem {
   final String? itemName;
   final String birdType;
   final String? size;
-  final String cut;
+  final String cut; // retail only; empty for wholesale (live birds)
   final int birds;
   final double kg;
+  final int boxes; // wholesale only: No. of Box
 
   OrderItem({
     this.itemName,
@@ -643,7 +650,19 @@ class OrderItem {
     required this.cut,
     required this.birds,
     required this.kg,
+    this.boxes = 0,
   });
+
+  /// "2 boxes · 40 birds · 60 kg" style quantity text (only the parts that are set).
+  String get qtyText {
+    String kgText(double v) =>
+        v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+    return [
+      if (birds > 0) '$birds birds',
+      if (kg > 0) '${kgText(kg)} kg',
+      if (boxes > 0) '$boxes box',
+    ].join(' · ');
+  }
 
   factory OrderItem.fromJson(Map<String, dynamic> json) => OrderItem(
         itemName: asStringOrNull(json['itemName']),
@@ -652,6 +671,7 @@ class OrderItem {
         cut: asString(json['cut']),
         birds: asDouble(json['birds']).round(),
         kg: asDouble(json['kg']),
+        boxes: asDouble(json['boxes']).round(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -661,6 +681,7 @@ class OrderItem {
         'cut': cut,
         'birds': birds,
         'kg': kg,
+        if (boxes > 0) 'boxes': boxes,
       };
 }
 
@@ -672,6 +693,8 @@ class CustomerOrder {
   final List<OrderItem> items;
   final int totalBirds;
   final double totalKg;
+  final int totalBoxes;
+  final String channel; // retail | wholesale
   final String? note;
   final String? staffNote;
   final String status; // pending | accepted | rejected | ready | completed | cancelled
@@ -685,6 +708,8 @@ class CustomerOrder {
     required this.items,
     required this.totalBirds,
     required this.totalKg,
+    this.totalBoxes = 0,
+    this.channel = 'retail',
     this.note,
     this.staffNote,
     required this.status,
@@ -702,6 +727,8 @@ class CustomerOrder {
             .toList(),
         totalBirds: asDouble(json['totalBirds']).round(),
         totalKg: asDouble(json['totalKg']),
+        totalBoxes: asDouble(json['totalBoxes']).round(),
+        channel: asString(json['channel']) == 'wholesale' ? 'wholesale' : 'retail',
         note: asStringOrNull(json['note']),
         staffNote: asStringOrNull(json['staffNote']),
         status: asString(json['status'], 'pending'),
@@ -718,5 +745,7 @@ class BirdTypeOption {
 class OrderOptions {
   final List<BirdTypeOption> birdTypes;
   final List<String> cuts;
-  OrderOptions({required this.birdTypes, required this.cuts});
+  final String channel; // retail | wholesale
+  OrderOptions({required this.birdTypes, required this.cuts, this.channel = 'retail'});
+  bool get isWholesale => channel == 'wholesale';
 }

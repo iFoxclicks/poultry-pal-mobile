@@ -7,6 +7,7 @@ import '../../services/data_services.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/search_picker.dart';
 
 class ReceiptsPaymentsScreen extends StatefulWidget {
   const ReceiptsPaymentsScreen({super.key});
@@ -142,6 +143,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
     if (result == null || !mounted) return;
 
     final savedAmount = (result['amount'] as num).toDouble();
+    var queuedFlag = false; // true = saved as a draft (no internet)
 
     try {
       if (editing != null) {
@@ -154,7 +156,9 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           narration: result['narration'],
         );
       } else {
-        await VoucherService.createVoucher(
+        final queued = await VoucherService.createVoucher(
+          // Settling a bill needs the server straight after, so it can't wait as a draft.
+          allowDraft: prefill == null || prefill.id.isEmpty,
           type: type,
           date: result['date'],
           party: result['party'],
@@ -164,8 +168,9 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           refNo: result['refNo'],
           narration: result['narration'],
         );
+        queuedFlag = queued;
 
-        if (prefill != null && prefill.id.isNotEmpty) {
+        if (!queued && prefill != null && prefill.id.isNotEmpty) {
           try {
             if (type == 'receipt') {
               await SalesService.applyAmountToSale(prefill.id, savedAmount);
@@ -188,9 +193,15 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(editing != null ? 'Updated' : 'Saved')),
+        SnackBar(
+          content: Text(editing != null
+              ? 'Updated'
+              : (queuedFlag
+                  ? 'No internet: saved as a draft. It will be sent automatically.'
+                  : 'Saved')),
+        ),
       );
-      await _load();
+      if (!queuedFlag) await _load();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1425,17 +1436,12 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
             const SizedBox(height: 12),
 
             _label(isReceipt ? 'Customer' : 'Supplier'),
-            DropdownButtonFormField<String>(
-              initialValue: _partyName,
-              isExpanded: true,
-              items: widget.parties
-                  .map((p) => DropdownMenuItem(
-                        value: p.name,
-                        child: Text(p.name, overflow: TextOverflow.ellipsis),
-                      ))
-                  .toList(),
+            SearchPickerField(
+              hint: isReceipt ? 'Select customer' : 'Select supplier',
+              label: null,
+              value: _partyName,
+              options: widget.parties.map((p) => p.name).toList(),
               onChanged: (v) => setState(() => _partyName = v),
-              decoration: const InputDecoration(),
             ),
             const SizedBox(height: 12),
 

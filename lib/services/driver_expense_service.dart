@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import '../models/driver_expense_models.dart';
 import '../utils/parsing.dart';
 import 'api_client.dart';
+import 'draft_queue.dart';
 
 /// Trip expenses entered by a Driver on the phone. They are only DRAFTS until the
 /// wholesale accountant adds them to a purchase — nothing reaches expenditure or
@@ -25,8 +26,15 @@ class DriverExpenseService {
   }
 
   /// Driver: report a new expense for the accountant.
-  static Future<void> submit(Map<String, dynamic> body) async {
-    await ApiClient.post('/driver-expenses', body);
+  /// Returns true when there was no internet and the expense was kept as a draft.
+  static Future<bool> submit(Map<String, dynamic> body) async {
+    final r = await DraftQueue.post(
+      form: 'Driver expense',
+      summary: '${body['head'] ?? ''} · ₹${body['amount'] ?? ''}',
+      path: '/driver-expenses',
+      body: body,
+    );
+    return r.queued;
   }
 
   /// Driver: withdraw an expense that is still pending.

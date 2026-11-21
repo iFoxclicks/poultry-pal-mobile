@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 import '../models/driver_sale_models.dart';
+import '../models/wholesale_models.dart';
 import '../utils/parsing.dart';
 
 // ──────────────────────────────────────────────────────────────────
@@ -23,6 +24,8 @@ class SaleBillItem {
   final double emptyWeight;
   final double netWeight; // birds weight
   final double birds;
+  final double rate; // wholesale bills only
+  final double amount; // wholesale bills only
 
   const SaleBillItem({
     required this.itemName,
@@ -33,6 +36,8 @@ class SaleBillItem {
     this.emptyWeight = 0,
     this.netWeight = 0,
     this.birds = 0,
+    this.rate = 0,
+    this.amount = 0,
   });
 }
 
@@ -46,6 +51,11 @@ class SaleBillData {
   final String closeTime; // "HH:mm"
   final double cashPaid;
   final List<SaleBillItem> items;
+  // Wholesale accountant memo / invoice (same layout, extra fields)
+  final bool wholesale;
+  final bool invoice;
+  final double totalAmount;
+  final double balance;
 
   const SaleBillData({
     this.dcNo = '',
@@ -57,7 +67,64 @@ class SaleBillData {
     this.closeTime = '',
     this.cashPaid = 0,
     this.items = const [],
+    this.wholesale = false,
+    this.invoice = false,
+    this.totalAmount = 0,
+    this.balance = 0,
   });
+
+  /// Wholesale accountant sale -> the same delivery bill. Memo = bill as is,
+  /// Invoice = bill + Amount / Paid / Balance and amount in words.
+  factory SaleBillData.fromWholesale(WholesaleEntry e, {bool invoice = false}) {
+    final lines = e.typeLines
+        .where((t) => t.netWeight > 0 || t.amount > 0 || t.birds > 0)
+        .toList();
+    final boxesTotal = asDouble(e.raw['totalNoOfTare']);
+    final items = lines.isNotEmpty
+        ? [
+            for (var i = 0; i < lines.length; i++)
+              SaleBillItem(
+                itemName: lines[i].name.isEmpty ? 'Birds' : lines[i].name,
+                size: lines[i].size,
+                totalWeight: lines[i].loadWeight,
+                boxes: lines[i].noOfTare > 0 ? lines[i].noOfTare : (i == 0 ? boxesTotal : 0),
+                emptyWeight: lines[i].emptyWeight,
+                netWeight: lines[i].netWeight,
+                birds: lines[i].birds,
+                rate: lines[i].rate,
+                amount: lines[i].amount > 0
+                    ? lines[i].amount
+                    : lines[i].netWeight * lines[i].rate,
+              ),
+          ]
+        : [
+            SaleBillItem(
+              itemName: 'Birds',
+              totalWeight: e.loadWeight,
+              boxes: boxesTotal,
+              emptyWeight: e.emptyWeight,
+              netWeight: e.kg,
+              birds: e.birds,
+              rate: e.rate,
+              amount: e.amount,
+            ),
+          ];
+    return SaleBillData(
+      dcNo: e.dcNo.isNotEmpty ? e.dcNo : e.invoice,
+      date: e.date,
+      customer: e.party,
+      vehicle: asString(e.raw['vehicleNo']),
+      driver: asString(e.raw['driverName']),
+      startTime: asString(e.raw['startTime']),
+      closeTime: asString(e.raw['closeTime']),
+      cashPaid: e.paid,
+      wholesale: true,
+      invoice: invoice,
+      totalAmount: e.amount,
+      balance: e.outstanding,
+      items: items,
+    );
+  }
 
   factory SaleBillData.fromDraft(DriverSaleDraft d) => SaleBillData(
         dcNo: d.dcNo.isNotEmpty ? d.dcNo : d.displayBillNo,
@@ -96,6 +163,61 @@ class SaleBillService {
     return s.replaceFirst(RegExp(r'\.?0+$'), '');
   }
 
+  static String _money(double v) {
+    final s = v.toStringAsFixed(2);
+    final parts = s.split('.');
+    var n = parts[0];
+    if (n.length > 3) {
+      final head = n.substring(0, n.length - 3);
+      final tail = n.substring(n.length - 3);
+      n = head.replaceAllMapped(RegExp(r'(\d)(?=(\d\d)+$)'), (m) => '${m[1]},') + ',' + tail;
+    }
+    return '$n.${parts[1]}';
+  }
+
+  static const _ones = [
+    '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten',
+    'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen',
+    'Eighteen', 'Nineteen',
+  ];
+  static const _tens = [
+    '', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety',
+  ];
+
+  static String _below1000(int n) {
+    final out = <String>[];
+    if (n >= 100) {
+      out.add('${_ones[n ~/ 100]} Hundred');
+      n %= 100;
+    }
+    if (n >= 20) {
+      out.add(_tens[n ~/ 10] + (n % 10 > 0 ? ' ${_ones[n % 10]}' : ''));
+    } else if (n > 0) {
+      out.add(_ones[n]);
+    }
+    return out.join(' ');
+  }
+
+  /// Indian-system amount in words, e.g. "Rupees One Lakh Twenty Thousand Only".
+  static String _words(double amount) {
+    final a = amount.abs();
+    final rupees = a.floor();
+    final paise = ((a - rupees) * 100).round();
+    if (rupees == 0 && paise == 0) return 'Rupees Zero Only';
+    final parts = <String>[];
+    final crore = rupees ~/ 10000000;
+    final lakh = (rupees % 10000000) ~/ 100000;
+    final thousand = (rupees % 100000) ~/ 1000;
+    final rest = rupees % 1000;
+    if (crore > 0) parts.add('${_below1000(crore)} Crore');
+    if (lakh > 0) parts.add('${_below1000(lakh)} Lakh');
+    if (thousand > 0) parts.add('${_below1000(thousand)} Thousand');
+    if (rest > 0) parts.add(_below1000(rest));
+    var w = 'Rupees ${parts.isEmpty ? 'Zero' : parts.join(' ')}';
+    if (paise > 0) w += ' and ${_below1000(paise)} Paise';
+    return '$w Only';
+  }
+
   static String _date(String raw) {
     final d = DateTime.tryParse(raw) ?? parseAppDate(raw);
     if (d == null) return raw;
@@ -130,13 +252,14 @@ class SaleBillService {
     } catch (_) {}
     final doc = pw.Document(theme: theme);
     final items = d.items.isEmpty ? [const SaleBillItem(itemName: '')] : d.items;
-    for (final it in items) {
-      doc.addPage(_page(d, it));
+    for (var i = 0; i < items.length; i++) {
+      doc.addPage(_page(d, items[i], last: i == items.length - 1, multi: items.length > 1));
     }
     return doc.save();
   }
 
-  static pw.Page _page(SaleBillData d, SaleBillItem it) {
+  static pw.Page _page(SaleBillData d, SaleBillItem it,
+      {bool last = true, bool multi = false}) {
     var lines = it.lines.where((l) => l.kg > 0 || l.boxes > 0).toList();
     final total =
         it.totalWeight > 0 ? it.totalWeight : lines.fold(0.0, (s, l) => s + l.kg);
@@ -189,7 +312,7 @@ class SaleBillService {
           pw.TableRow(children: [
             cell(i < lines.length ? _t(lines[i].boxes) : ''),
             cell(i < lines.length ? _t(lines[i].kg) : ''),
-            cell(''),
+            cell(i == 0 && d.wholesale ? _t(empty) : ''),
             cell(i + perSide < lines.length ? _t(lines[i + perSide].boxes) : ''),
             cell(i + perSide < lines.length ? _t(lines[i + perSide].kg) : ''),
             cell(''),
@@ -310,6 +433,22 @@ class SaleBillService {
       ),
     );
 
+    final words = (d.wholesale && d.invoice)
+        ? pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: pw.BoxDecoration(
+              border: pw.Border(top: pw.BorderSide(color: _navy, width: 0.8)),
+            ),
+            child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
+              pw.Text('AMOUNT IN WORDS',
+                  style: pw.TextStyle(
+                      fontSize: 6.5, fontWeight: pw.FontWeight.bold, color: _navy)),
+              pw.Text(_words(d.totalAmount),
+                  maxLines: 1, style: pw.TextStyle(fontSize: 8, color: _ink)),
+            ]),
+          )
+        : null;
+
     pw.Widget field(String k, String v) => pw.Expanded(
           child: pw.Container(
             alignment: pw.Alignment.centerLeft,
@@ -335,26 +474,39 @@ class SaleBillService {
           ),
         );
 
+    final fields = <pw.Widget>[
+      field('D.C. No.', d.dcNo),
+      field('Date', _date(d.date)),
+      field('Total weight', _t(total)),
+      field('Empty', _t(empty)),
+      field('Birds weight', _t(net)),
+      field('No. Of birds', _t(it.birds)),
+      field('Avg. Weight', avg > 0 ? avg.toStringAsFixed(3) : ''),
+      field('Starting time', _clock12(d.startTime)),
+      field('Closing time', _clock12(d.closeTime)),
+      field('Vehicle no.', d.vehicle),
+      field('Driver name', d.driver),
+    ];
+    if (d.wholesale && d.invoice) {
+      fields.add(field('Rate', _t(it.rate)));
+      fields.add(field('Amount', it.amount > 0 ? 'Rs. ${_money(it.amount)}' : ''));
+      if (last) {
+        if (multi) fields.add(field('Bill total', 'Rs. ${_money(d.totalAmount)}'));
+        fields.add(field('Paid', d.cashPaid > 0 ? 'Rs. ${_money(d.cashPaid)}' : ''));
+        fields.add(field('Balance due', 'Rs. ${_money(d.balance)}'));
+      }
+    } else {
+      final showCash = d.cashPaid > 0 && (!d.wholesale || last);
+      fields.add(field('Cash paid', showCash ? 'Rs. ${_t(d.cashPaid)}' : ''));
+      fields.add(field('Rate', _t(it.rate)));
+    }
+
     final right = pw.Container(
       width: 165,
       decoration: pw.BoxDecoration(
         border: pw.Border(left: pw.BorderSide(color: _navy, width: 0.8)),
       ),
-      child: pw.Column(children: [
-        field('D.C. No.', d.dcNo),
-        field('Date', _date(d.date)),
-        field('Total weight', _t(total)),
-        field('Empty', _t(empty)),
-        field('Birds weight', _t(net)),
-        field('No. Of birds', _t(it.birds)),
-        field('Avg. Weight', avg > 0 ? avg.toStringAsFixed(3) : ''),
-        field('Starting time', _clock12(d.startTime)),
-        field('Closing time', _clock12(d.closeTime)),
-        field('Vehicle no.', d.vehicle),
-        field('Driver name', d.driver),
-        field('Cash paid', d.cashPaid > 0 ? 'Rs. ${_t(d.cashPaid)}' : ''),
-        field('Rate', ''),
-      ]),
+      child: pw.Column(children: fields),
     );
 
     final pageH = PdfPageFormat.a5.landscape.height - 28;
@@ -373,6 +525,7 @@ class SaleBillService {
                 toRow,
                 table,
                 pw.Spacer(),
+                if (words != null) words,
                 bottom,
               ],
             ),
