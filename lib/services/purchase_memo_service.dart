@@ -55,7 +55,7 @@ class PurchaseMemoService {
         margin: const pw.EdgeInsets.all(28),
         build: (_) => [
           pw.Center(
-          child: pw.Text('JAGADEESH POULTRY',
+          child: pw.Text('JEGADEESH POULTRY',
                 style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
           ),
           pw.Center(

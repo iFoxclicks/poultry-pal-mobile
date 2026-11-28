@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -41,7 +44,7 @@ String _greeting() {
 /// Fixed card height so cards stay compact on phones and on wide screens.
 const _birdGridDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
   maxCrossAxisExtent: 240,
-  mainAxisExtent: 156,
+  mainAxisExtent: 196,
   mainAxisSpacing: 12,
   crossAxisSpacing: 12,
 );
@@ -63,6 +66,16 @@ class _BirdIcon extends StatelessWidget {
         colorBlendMode: BlendMode.srcIn,
         cacheWidth: (size * 3).round(),
       );
+}
+
+/// Staff-uploaded photo of a bird type, or null when none was set.
+Uint8List? _decodeBirdPhoto(String? b64) {
+  if (b64 == null || b64.isEmpty) return null;
+  try {
+    return base64Decode(b64);
+  } catch (_) {
+    return null;
+  }
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1020,6 +1033,7 @@ class _BirdCard extends StatelessWidget {
     final bg = tone.$1;
     final accent = tone.$2;
 
+    final photo = _decodeBirdPhoto(bird.image);
     final sizes = bird.sizes;
     final shown = sizes.take(2).toList();
     final more = sizes.length - shown.length;
@@ -1043,6 +1057,43 @@ class _BirdCard extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (photo != null)
+                  SizedBox(
+                    height: 84,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.memory(
+                              photo,
+                              fit: BoxFit.cover,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, __, ___) => Container(
+                                color: Colors.white,
+                                alignment: Alignment.center,
+                                child: _BirdIcon(size: 28, color: accent),
+                              ),
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          top: 6,
+                          right: 6,
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                                color: accent, shape: BoxShape.circle),
+                            child: const Icon(Icons.add_rounded,
+                                size: 18, color: Colors.white),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
                 Row(
                   children: [
                     Container(
@@ -1565,10 +1616,14 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
                       color: AppColors.primaryLight,
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: const _BirdIcon(
-                      size: 26,
-                      color: Colors.green,
-                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: _decodeBirdPhoto(b.image) != null
+                        ? Image.memory(_decodeBirdPhoto(b.image)!,
+                            width: 44, height: 44, fit: BoxFit.cover)
+                        : const _BirdIcon(
+                            size: 26,
+                            color: Colors.green,
+                          ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(

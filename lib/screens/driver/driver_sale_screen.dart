@@ -9,6 +9,7 @@ import '../../services/driver_slip_service.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/name_photo.dart';
 import '../../widgets/tare_weights_sheet.dart';
 import 'dart:typed_data';
 import '../../widgets/slip_photos.dart';
@@ -116,6 +117,7 @@ class _DriverSaleScreenState extends State<DriverSaleScreen> {
   @override
   void initState() {
     super.initState();
+    NamePhotoCache.ensureLoaded();
     _load();
   }
 
@@ -725,7 +727,7 @@ class _DriverSaleFormPageState extends State<DriverSaleFormPage> {
 
   Future<void> _pickItem(_SLine l) async {
     final names = widget.options.items.map((i) => i.name).toList();
-    final v = await pickFromList(context, 'Select item', names);
+    final v = await pickWithPhotos(context, 'Select item', names);
     if (v != null) setState(() => l.item = v);
   }
 
@@ -818,6 +820,7 @@ class _DriverSaleFormPageState extends State<DriverSaleFormPage> {
     required VoidCallback onTap,
     required IconData icon,
     bool placeholder = false,
+    Widget? leading,
   }) {
     return Material(
       color: Colors.transparent,
@@ -825,7 +828,11 @@ class _DriverSaleFormPageState extends State<DriverSaleFormPage> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(8),
         child: InputDecorator(
-          decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
+          decoration: InputDecoration(
+              labelText: label,
+              prefixIcon: leading != null
+                  ? Padding(padding: const EdgeInsets.all(8), child: leading)
+                  : Icon(icon)),
           child: Text(
             value,
             style: TextStyle(color: placeholder ? AppColors.textMuted : null),
@@ -1212,6 +1219,9 @@ class _DriverSaleFormPageState extends State<DriverSaleFormPage> {
                         value: l.item.isEmpty ? 'Select item' : l.item,
                         onTap: () => _pickItem(l),
                         icon: Icons.inventory_2_outlined,
+                        leading: l.item.isEmpty
+                            ? null
+                            : NamePhoto(name: l.item, size: 32, radius: 8),
                         placeholder: l.item.isEmpty,
                       ),
                     ),

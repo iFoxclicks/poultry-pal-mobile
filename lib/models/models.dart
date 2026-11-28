@@ -739,7 +739,9 @@ class CustomerOrder {
 class BirdTypeOption {
   final String name;
   final List<String> sizes;
-  BirdTypeOption({required this.name, required this.sizes});
+  /// Base64 JPEG photo set by staff (null → the default bird icon is shown).
+  final String? image;
+  BirdTypeOption({required this.name, required this.sizes, this.image});
 }
 
 class OrderOptions {

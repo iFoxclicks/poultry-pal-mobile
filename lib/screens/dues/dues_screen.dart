@@ -101,7 +101,7 @@ Future<void> _load() async {
   void _remind(PartyDue p) {
     final amount = _money.format(p.balance.abs());
     Share.share(
-      'Hello ${p.name}, this is a reminder that $amount is pending with jagadeesh Poultry. '
+      'Hello ${p.name}, this is a reminder that $amount is pending with jegadeesh Poultry. '
       'Kindly clear it at the earliest. Thank you.',
     );
   }

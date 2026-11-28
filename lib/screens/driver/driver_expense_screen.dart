@@ -7,6 +7,7 @@ import '../../services/driver_expense_service.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/name_photo.dart';
 import '../../widgets/receipt_widgets.dart';
 import '../auth/login_screen.dart';
 import 'driver_purchase_screen.dart' show SuggestText, pickFromList;
@@ -101,6 +102,7 @@ class _DriverExpenseScreenState extends State<DriverExpenseScreen> {
   @override
   void initState() {
     super.initState();
+    NamePhotoCache.ensureLoaded();
     _load();
   }
 
@@ -175,6 +177,7 @@ class _DriverExpenseScreenState extends State<DriverExpenseScreen> {
       builder: (_) => DriverExpenseFormPage(
         options: d.options,
         initialDate: _selectedDate,
+        recentHeads: [for (final x in d.expenses) x.head],
       ),
     ));
     if (saved == true) _load();
@@ -270,7 +273,10 @@ class _DriverExpenseScreenState extends State<DriverExpenseScreen> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _leadingBadge(Icons.receipt_long_rounded),
+                NamePhoto(
+                    name: e.head,
+                    size: 44,
+                    fallback: Icons.receipt_long_rounded),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
@@ -513,8 +519,13 @@ class DriverExpenseFormPage extends StatefulWidget {
   final DriverExpenseOptions options;
   final DriverExpense? existing;
   final DateTime? initialDate;
+  final List<String> recentHeads;
   const DriverExpenseFormPage(
-      {super.key, required this.options, this.existing, this.initialDate});
+      {super.key,
+      required this.options,
+      this.existing,
+      this.initialDate,
+      this.recentHeads = const []});
 
   @override
   State<DriverExpenseFormPage> createState() => _DriverExpenseFormPageState();
@@ -536,6 +547,7 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
   @override
   void initState() {
     super.initState();
+    NamePhotoCache.ensureLoaded();
     final x = widget.existing;
     if (x == null) {
       _date = widget.initialDate ?? DateTime.now();
@@ -600,6 +612,59 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
         }
       }
     });
+  }
+
+  // Heads this driver uses most often (from their own expenses) first,
+  // then the rest of the list; only a handful shown as one-tap chips.
+  List<String> get _quickHeads {
+    final all = widget.options.heads;
+    if (all.isEmpty) return const [];
+    final counts = <String, int>{};
+    for (final h in widget.recentHeads) {
+      final m = all.firstWhere((a) => a.toLowerCase() == h.toLowerCase(),
+          orElse: () => '');
+      if (m.isNotEmpty) counts[m] = (counts[m] ?? 0) + 1;
+    }
+    final byUse = counts.keys.toList()
+      ..sort((a, b) => counts[b]!.compareTo(counts[a]!));
+    final rest = all.where((h) => !counts.containsKey(h));
+    return [...byUse, ...rest].take(6).toList();
+  }
+
+  Future<void> _pickHead() async {
+    final v = await _pickExpenseHead(context, widget.options.heads);
+    if (v != null) setState(() => _head.text = v);
+  }
+
+  Widget _headField() {
+    final h = _head.text.trim();
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      onTap: _pickHead,
+      child: InputDecorator(
+        decoration: const InputDecoration(
+          labelText: 'Expense head',
+          suffixIcon: Icon(Icons.keyboard_arrow_down_rounded),
+        ),
+        child: h.isEmpty
+            ? const Text('Tap to choose',
+                style: TextStyle(color: AppColors.textMuted, fontSize: 15))
+            : Row(children: [
+                NamePhoto(
+                    name: h,
+                    size: 28,
+                    radius: 7,
+                    fallback: Icons.receipt_long_rounded),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(h,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 15, fontWeight: FontWeight.w600)),
+                ),
+              ]),
+      ),
+    );
   }
 
   Future<void> _save() async {
@@ -668,12 +733,34 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
             ),
           ),
           const SizedBox(height: 12),
-          SuggestText(
-            label: 'Expense head (diesel, toll, loading ...)',
-            controller: _head,
-            options: widget.options.heads,
-            icon: Icons.receipt_long_rounded,
-          ),
+          _headField(),
+          if (_quickHeads.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final h in _quickHeads)
+                  ChoiceChip(
+                    label: Text(h),
+                    selected: _head.text.trim().toLowerCase() == h.toLowerCase(),
+                    showCheckmark: false,
+                    selectedColor: AppColors.primaryLight,
+                    side: BorderSide(
+                        color: _head.text.trim().toLowerCase() == h.toLowerCase()
+                            ? AppColors.primary
+                            : Colors.black12),
+                    labelStyle: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: _head.text.trim().toLowerCase() == h.toLowerCase()
+                            ? AppColors.primary
+                            : AppColors.textSecondary),
+                    onSelected: (_) => setState(() => _head.text = h),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: _amount,
@@ -731,4 +818,106 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
       ),
     );
   }
+}
+
+
+// Bottom sheet: search + photo grid of heads. Typing something new offers
+// "Use “…”" so a driver can still enter a head that is not on the list.
+Future<String?> _pickExpenseHead(BuildContext context, List<String> heads) {
+  NamePhotoCache.ensureLoaded();
+  return showModalBottomSheet<String>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) {
+      var q = '';
+      return StatefulBuilder(builder: (ctx, setS) {
+        final t = q.trim().toLowerCase();
+        final list = heads.where((h) => h.toLowerCase().contains(t)).toList();
+        final exact = heads.any((h) => h.toLowerCase() == t);
+        return Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.of(ctx).viewInsets.bottom),
+          child: SizedBox(
+            height: MediaQuery.of(ctx).size.height * 0.7,
+            child: Column(
+              children: [
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text('Choose expense head',
+                        style:
+                            TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: TextField(
+                    onChanged: (v) => setS(() => q = v),
+                    decoration: const InputDecoration(
+                      hintText: 'Search or type a new head',
+                      prefixIcon: Icon(Icons.search_rounded),
+                    ),
+                  ),
+                ),
+                if (t.isNotEmpty && !exact)
+                  ListTile(
+                    leading: const Icon(Icons.add_circle_outline_rounded,
+                        color: AppColors.primary),
+                    title: Text('Use “${q.trim()}”'),
+                    onTap: () => Navigator.pop(ctx, q.trim()),
+                  ),
+                Expanded(
+                  child: list.isEmpty
+                      ? const Center(child: Text('No match on the list'))
+                      : GridView.builder(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                          gridDelegate:
+                              const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 120,
+                            mainAxisExtent: 122,
+                            mainAxisSpacing: 10,
+                            crossAxisSpacing: 10,
+                          ),
+                          itemCount: list.length,
+                          itemBuilder: (_, i) => InkWell(
+                            borderRadius: BorderRadius.circular(AppRadius.md),
+                            onTap: () => Navigator.pop(ctx, list[i]),
+                            child: Container(
+                              padding: const EdgeInsets.all(8),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.md),
+                                boxShadow: AppShadow.card,
+                              ),
+                              child: Column(
+                                children: [
+                                  NamePhoto(
+                                      name: list[i],
+                                      size: 48,
+                                      fallback: Icons.receipt_long_rounded),
+                                  const SizedBox(height: 6),
+                                  Flexible(
+                                    child: Text(list[i],
+                                      maxLines: 2,
+                                      textAlign: TextAlign.center,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700)),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                ),
+              ],
+            ),
+          ),
+        );
+      });
+    },
+  );
 }

@@ -5,7 +5,7 @@ import '../../services/driver_purchase_service.dart';
 import 'driver_entries_screen.dart';
 import 'driver_cash_manage_screen.dart';
 import 'driver_trips_screen.dart';
-  import 'driver_losses_screen.dart';
+import 'driver_losses_screen.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../models/models.dart';
@@ -17,6 +17,7 @@ import '../../services/purchase_memo_service.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/bill_weighing_sheet.dart';
 import '../../widgets/tare_weights_sheet.dart';
 
 String _money(double v) {
@@ -854,7 +855,13 @@ class _LineCtl {
   final size = TextEditingController();
   final birds = TextEditingController();
   final kg = TextEditingController();
-  final rate = TextEditingController();
+  final rate = TextEditingController(); // wholesale: "Paper Rate" (Rate Master)
+  final cutting = TextEditingController(); // wholesale: Cutting Rate (overrides rate)
+  // Wholesale weight fields. They mirror extra['loadWeight'] / ['emptyWeight'] / ['noOfTare'],
+  // which stay the saved values (the weights popup writes them too).
+  final load = TextEditingController();
+  final empty = TextEditingController();
+  final box = TextEditingController();
   final discount = TextEditingController();
   Map<String, dynamic> extra = {};
 
@@ -874,8 +881,17 @@ class _LineCtl {
     c.size.text = l.size;
     c.birds.text = f(l.birds);
     c.kg.text = f(l.kg);
-    c.rate.text = f(l.rate);
     c.extra = Map<String, dynamic>.from(l.extra);
+    c.syncWeightFields();
+    // Saved `rate` is the EFFECTIVE rate. With a Cutting Rate the Paper Rate is
+    // kept separately in rateMasterRate (same as the web edit form).
+    final cut = asDouble(l.extra['cuttingRate']);
+    if (cut > 0) {
+      c.cutting.text = f(cut);
+      c.rate.text = f(asDouble(l.extra['rateMasterRate'] ?? l.rate));
+    } else {
+      c.rate.text = f(l.rate);
+    }
 
     final savedMode = l.extra['discountMode']?.toString() ?? 'amount';
     c.discountMode = savedMode == 'perKg' ? 'perKg' : 'amount';
@@ -892,6 +908,22 @@ class _LineCtl {
 
   double get kgV => double.tryParse(kg.text.trim()) ?? 0;
   double get rateV => double.tryParse(rate.text.trim()) ?? 0;
+  double get cuttingV => double.tryParse(cutting.text.trim()) ?? 0;
+
+  /// Show the weights held in `extra` (after load, or after the weights popup) in the boxes.
+  void syncWeightFields() {
+    String f(dynamic v) {
+      final d = asDouble(v);
+      return d == 0 ? '' : (d == d.roundToDouble() ? d.toStringAsFixed(0) : d.toStringAsFixed(2));
+    }
+
+    load.text = f(extra['loadWeight']);
+    empty.text = f(extra['emptyWeight']);
+    box.text = f(extra['noOfTare']);
+  }
+
+  /// Rate used for the amount: the Cutting Rate if entered, else the Paper Rate.
+  double get effRateV => cuttingV > 0 ? cuttingV : rateV;
   double get discV => double.tryParse(discount.text.trim()) ?? 0;
   double get birdsV => double.tryParse(birds.text.trim()) ?? 0;
 
@@ -901,6 +933,10 @@ class _LineCtl {
     birds.dispose();
     kg.dispose();
     rate.dispose();
+    cutting.dispose();
+    load.dispose();
+    empty.dispose();
+    box.dispose();
     discount.dispose();
   }
 }
@@ -1155,10 +1191,9 @@ class _DropdownWithAddState extends State<_DropdownWithAdd> {
             autofocus: true,
             textCapitalization: TextCapitalization.words,
             decoration: InputDecoration(
-              isDense: true,
               hintText: 'Type new ${widget.label.toLowerCase()}',
               contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
             ),
             onSubmitted: (_) => _commit(),
             onChanged: (_) => setState(() {}),
@@ -1248,16 +1283,15 @@ class _DropdownWithAddState extends State<_DropdownWithAdd> {
           value: hasValue ? cur : null,
           isExpanded: true,
           decoration: const InputDecoration(
-            isDense: true,
             contentPadding:
-                EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           ),
           hint: Text(
             'Select ${widget.label.toLowerCase()}',
-            style: const TextStyle(fontSize: 13, color: AppColors.textMuted),
+            style: const TextStyle(fontSize: 15, color: AppColors.textMuted),
           ),
           style: const TextStyle(
-            fontSize: 13,
+            fontSize: 15,
             color: AppColors.textPrimary,
             fontWeight: FontWeight.w600,
           ),
@@ -1383,14 +1417,16 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
         GestureDetector(
           onTap: () => setState(() => _open = !_open),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            constraints: const BoxConstraints(minHeight: 52),
+            alignment: Alignment.centerLeft,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppColors.bgPage,
               border: Border.all(
                 color: _open ? AppColors.primary : AppColors.border,
                 width: _open ? 1.6 : 1,
               ),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(AppRadius.md),
             ),
             child: Row(
               children: [
@@ -1399,7 +1435,7 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
                       ? Text(
                           'Select ${widget.label.toLowerCase()}',
                           style: const TextStyle(
-                              color: AppColors.textMuted, fontSize: 13),
+                              color: AppColors.textMuted, fontSize: 15),
                         )
                       : Wrap(
                           spacing: 6,
@@ -1680,10 +1716,17 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
   final List<_LineCtl> _lines = [];
   final List<_ExpCtl> _extras = [];
   String? _accountId;
+  // Additional expenses are paid from their own account (not part of the bill's Paid amount).
+  String? _expAccountId;
+  // Net Amount / Paid are AUTO until typed; Reset goes back to the calculated value.
+  final _netCtl = TextEditingController();
+  final _amtCtl = TextEditingController();
+  bool _netEdited = false;
+  bool _amtEdited = false;
+  String _autoFromKm = '';
   bool _roff = false;
   String _wagesBasis = 'kg';
   String _expensesBasis = 'kg';
-  double _transport = 0;
   bool _saving = false;
   bool _shareAfterSave = false;
   PurchaseDocType _shareDocType = PurchaseDocType.memo;
@@ -1772,7 +1815,6 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       _roff = e.roff;
       _wagesBasis = e.wagesBasis;
       _expensesBasis = e.expensesBasis;
-      _transport = e.transportAmount;
 
       final farm = e.farm.trim();
       final sup = e.supervisor.trim();
@@ -1790,7 +1832,12 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         final c = _ExpCtl();
         c.name.text = x.expense;
         c.amount.text = x.amount == 0 ? '' : _qty(x.amount);
+        c.detail = x.detail;
         _extras.add(c);
+      }
+      final xacc = e.expensesAccountId;
+      if (xacc.isNotEmpty && widget.options.accounts.any((a) => a.id == xacc)) {
+        _expAccountId = xacc;
       }
       final acc = e.bankAccountId;
       if (acc != null && widget.options.accounts.any((a) => a.id == acc)) {
@@ -1802,6 +1849,20 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     if (_lines.isEmpty) _lines.add(_LineCtl());
 
     _buildRateLookup();
+
+    // Editing a saved bill: if its stored Net / Paid differ from what the items calculate
+    // to (they were typed by hand), keep them as typed; otherwise they stay AUTO.
+    if (_ws && _e != null) {
+      final storedNet = _e!.lines.fold<double>(0, (t, l) => t + l.amount);
+      if ((storedNet - _itemsTotal).abs() > 0.01) {
+        _netEdited = true;
+        _netCtl.text = storedNet == 0 ? '' : storedNet.toStringAsFixed(2);
+      }
+      if ((_e!.amount - _autoAmount).abs() > 0.01) {
+        _amtEdited = true;
+        _amtCtl.text = _e!.amount == 0 ? '' : _e!.amount.toStringAsFixed(2);
+      }
+    }
 
     // Driver entry: the driver gave no rates or bill number — fill them like a new entry.
     if (widget.prefill != null) {
@@ -1878,7 +1939,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       _ref, _paid, _wages, _expPerKg, _tcsAmount,
       _vehicle, _farm, _supervisor, _notes,
       _branchName, _driverName, _fromKm, _toKm, _totalKm, _transportRate,
-      _transportAmount,
+      _transportAmount, _netCtl, _amtCtl,
     ]) {
       c.dispose();
     }
@@ -1913,7 +1974,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
   }
 
   double _net(_LineCtl l) {
-    final raw = l.kgV * l.rateV - _lineDiscountAmount(l);
+    final raw = l.kgV * l.effRateV - _lineDiscountAmount(l);
     final v = raw > 0 ? raw : 0.0;
     return (_ws && _roff) ? v.roundToDouble() : v;
   }
@@ -1929,25 +1990,107 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
   double get _extrasTotal => _extras.fold(0.0, (s, x) => s + x.amountV);
   List<String> get _driverExpenseIds =>
       [for (final x in _extras) if (x.driverExpenseId != null) x.driverExpenseId!];
-  double get _grand => _ws
-      ? _itemsTotal + _wagesTotal + _expTotal + _transport + _extrasTotal
-      : _itemsTotal;
-  double get _paidV => double.tryParse(_paid.text.trim()) ?? 0;
+  // Same as the web: transport comes from (To KM − From KM) × Rate.
+  double get _transportCalc => _totalKmAuto * (double.tryParse(_transportRate.text.trim()) ?? 0);
 
-  // Picking a farm pre-fills From/To KM from that farm's latest purchase (same as the
-  // web). History arrives newest-first. Only empty boxes are filled, so typed values stay.
-  void _applyFarmKm(String farm) {
+  /// Net Amount: auto = sum of the item amounts, unless typed by hand.
+  double get _netV =>
+      _netEdited ? (double.tryParse(_netCtl.text.trim()) ?? 0) : _itemsTotal;
+
+  /// Auto "Paid" total. Additional expenses are NOT included (they have their own Exp Paid).
+  double get _autoAmount => double.parse(
+      (_netV + _wagesTotal + _expTotal + _transportCalc).toStringAsFixed(2));
+
+  double get _grand => _ws
+      ? (_amtEdited ? (double.tryParse(_amtCtl.text.trim()) ?? 0) : _autoAmount)
+      : _itemsTotal;
+
+  /// Mirrors the auto values into the Net / Paid boxes (called from build).
+  void _syncAuto() {
     if (!_ws) return;
-    final key = farm.trim().toLowerCase();
-    if (key.isEmpty) return;
-    for (final p in widget.history) {
-      if (p.farm.trim().toLowerCase() != key) continue;
-      if (p.fromKm <= 0 && p.toKm <= 0) continue;
-      if (_fromKm.text.trim().isEmpty && p.fromKm > 0) _fromKm.text = _qty(p.fromKm);
-      if (_toKm.text.trim().isEmpty && p.toKm > 0) _toKm.text = _qty(p.toKm);
-      break;
+    String t(double v) => v > 0 ? v.toStringAsFixed(2) : '';
+    if (!_netEdited && _netCtl.text != t(_itemsTotal)) _netCtl.text = t(_itemsTotal);
+    if (!_amtEdited && _amtCtl.text != t(_autoAmount)) _amtCtl.text = t(_autoAmount);
+  }
+
+  Account? get _expAccount {
+    for (final a in widget.options.accounts) {
+      if (a.id == _expAccountId) return a;
+    }
+    return null;
+  }
+
+  double get _expPaid =>
+      _expAccount == null ? 0 : double.parse(_extrasTotal.toStringAsFixed(2));
+
+  // What the saved bill took from each account, so editing does not count it twice.
+  double get _editMainDebit => _e == null
+      ? 0
+      : _e!.debitAmount -
+          ((_e!.expensesAccountId.isNotEmpty && !_e!.expensesSeparate)
+              ? _e!.expensesPaid
+              : 0);
+
+  double get _mainAvailable {
+    final a = _account;
+    if (a == null) return 0;
+    return a.balance +
+        ((_isEdit && _e!.bankAccountId == a.id) ? _editMainDebit : 0);
+  }
+
+  double get _expAvailable {
+    final a = _expAccount;
+    if (a == null) return 0;
+    return a.balance +
+        ((_isEdit && _e!.expensesAccountId == a.id) ? _e!.expensesPaid : 0);
+  }
+
+  bool get _isAccountant =>
+      context.read<AuthProvider>().user?.role == 'wholesale_accountant';
+
+  // Picking a vehicle fills From KM with that vehicle's previous To KM (its last odometer
+  // reading). From KM is only replaced while empty or still holding a value filled in here.
+  // History arrives newest-first.
+  void _onVehicleChanged(String val) {
+    _vehicle.text = val;
+    final parts = _splitMulti(val);
+    final first = parts.isEmpty ? '' : parts.first.toLowerCase();
+    PurchaseEntry? match;
+    if (first.isNotEmpty) {
+      for (final p in widget.history) {
+        if (p.toKm > 0 &&
+            _splitMulti(p.vehicleNo).any((v) => v.toLowerCase() == first)) {
+          match = p;
+          break;
+        }
+      }
+    }
+    final cur = _fromKm.text.trim();
+    final canAuto = cur.isEmpty || cur == _autoFromKm;
+    if (match != null && canAuto) {
+      _autoFromKm = _qty(match.toKm);
+      _fromKm.text = _autoFromKm;
+    } else if (first.isEmpty && canAuto) {
+      _autoFromKm = '';
+      _fromKm.text = '';
     }
   }
+
+  // Picking a driver pre-fills the vehicle that driver last used (only when empty).
+  void _onDriverChanged(String val) {
+    _driverName.text = val;
+    final parts = _splitMulti(val);
+    if (parts.isEmpty || _vehicle.text.trim().isNotEmpty) return;
+    final first = parts.first.toLowerCase();
+    for (final p in widget.history) {
+      if (_splitMulti(p.driverName).any((d) => d.toLowerCase() == first)) {
+        final v = _splitMulti(p.vehicleNo);
+        if (v.isNotEmpty) _vehicle.text = v.first;
+        break;
+      }
+    }
+  }
+  double get _paidV => double.tryParse(_paid.text.trim()) ?? 0;
 
   double get _totalKmAuto {
     final from = double.tryParse(_fromKm.text.trim()) ?? 0;
@@ -1999,10 +2142,44 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       _toast('Add at least one item');
       return;
     }
+    // Retail cashier: Load Wt and Total Birds are required for every Kg item (same as web).
+    if (!_ws && _isRetailCashier) {
+      for (final l in valid) {
+        if (_isPiece(l)) continue;
+        if (!(asDouble(l.extra['loadWeight']) > 0)) {
+          _toast('Enter the Load Wt for "${l.item.text.trim()}"');
+          return;
+        }
+        if (!(l.birdsV > 0)) {
+          _toast('Enter the Total Birds for "${l.item.text.trim()}"');
+          return;
+        }
+      }
+    }
     final amount = _grand;
     final account = _account;
     final debit = account == null ? 0.0 : (_ws ? amount : _paidV);
-    if (!_isEdit && account != null && debit > account.balance + 0.001) {
+    if (_ws) {
+      final xa = _expAccount;
+      if (account != null && debit > _mainAvailable + 0.001) {
+        _toast('Insufficient balance in "${account.name}". '
+            'Available ${_money(_mainAvailable)}, required ${_money(debit)}.');
+        return;
+      }
+      if (xa != null && _expPaid > _expAvailable + 0.001) {
+        _toast('Insufficient balance in "${xa.name}" for additional expenses. '
+            'Available ${_money(_expAvailable)}, required ${_money(_expPaid)}.');
+        return;
+      }
+      if (account != null &&
+          xa != null &&
+          account.id == xa.id &&
+          debit + _expPaid > _mainAvailable + 0.001) {
+        _toast('Insufficient balance in "${account.name}". '
+            'Available ${_money(_mainAvailable)}, required ${_money(debit + _expPaid)}.');
+        return;
+      }
+    } else if (!_isEdit && account != null && debit > account.balance + 0.001) {
       _toast('Insufficient balance in "${account.name}". '
           'Available ${_money(account.balance)}, required ${_money(debit)}.');
       return;
@@ -2027,7 +2204,10 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
               'unit': _isPiece(l) ? 'piece' : 'kg',
               'noOfBirds': l.birdsV,
               'kgs': l.kgV,
-              'rate': l.rateV,
+              // Effective rate (Cutting Rate if entered, else Paper Rate) keeps totals correct.
+              'rate': l.effRateV,
+              'rateMasterRate': l.rateV,
+              'cuttingRate': l.cuttingV,
               'discount': _lineDiscountAmount(l),
               'discountMode': l.discountMode,
               if (l.discountMode == 'perKg' && l.discV > 0)
@@ -2067,6 +2247,9 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         ],
         'paymentMethod': account?.type,
         'bankAccountId': account?.id,
+        'expensesAccountId': _expAccount?.id ?? '',
+        'expensesPaid': _expPaid,
+        'expensesSeparate': true,
         'debitAmount': debit,
         if (widget.driverDraftId != null) 'driverDraftId': widget.driverDraftId,
         if (!_isEdit && _driverExpenseIds.isNotEmpty)
@@ -2154,10 +2337,165 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     }
   }
 
+  /// Load Wt / No of Box / Empty Box Wt typed by hand. Live Wt = Load − Empty (as on the web).
+  void _onWeightField(_LineCtl l) {
+    double d(TextEditingController c) => double.tryParse(c.text.trim()) ?? 0;
+    void put(String k, double v) {
+      if (v > 0) {
+        l.extra[k] = v;
+      } else {
+        l.extra.remove(k);
+      }
+    }
+
+    setState(() {
+      put('loadWeight', d(l.load));
+      put('emptyWeight', d(l.empty));
+      put('noOfTare', d(l.box));
+      // Typed by hand: the saved popup rows no longer match these totals.
+      l.extra.remove('weighings');
+      if (l.load.text.trim().isNotEmpty || l.empty.text.trim().isNotEmpty) {
+        final live = d(l.load) - d(l.empty);
+        l.kg.text =
+            live > 0 ? _qty(double.parse(live.toStringAsFixed(2))) : '';
+      }
+    });
+  }
+
   bool get _birdsPerBox =>
       context.read<AuthProvider>().user?.role == 'wholesale_accountant';
 
+  bool get _isRetailCashier =>
+      context.read<AuthProvider>().user?.role == 'retail_cashier';
+
+  /// Retail purchase: bill-style Box | Load Wt weighing sheet (same as the web retail form).
+  Future<void> _openRetailWeights(_LineCtl l) async {
+    final res = await showBillWeighingSheet(
+      context,
+      carryBox: asDouble(l.extra['emptyWeight']),
+      carryLoad: asDouble(l.extra['loadWeight']),
+      carryBirds: l.birdsV,
+      carryNoOfBox: asDouble(l.extra['noOfTare']),
+      initialWeighings: l.extra['weighings'] is Map
+          ? Map<String, dynamic>.from(l.extra['weighings'] as Map)
+          : null,
+    );
+    if (res == null || !mounted) return;
+    setState(() {
+      if (res.weighings != null) {
+        l.extra['weighings'] = res.weighings;
+      } else {
+        l.extra.remove('weighings');
+      }
+      void put(String k, double v) {
+        if (v > 0) {
+          l.extra[k] = v;
+        } else {
+          l.extra.remove(k);
+        }
+      }
+
+      put('emptyWeight', res.box);
+      put('loadWeight', res.load);
+      put('noOfTare', res.noOfBox);
+      if (res.load > 0 || res.box > 0) {
+        final live = res.load - res.box;
+        l.kg.text = live > 0 ? _qty(double.parse(live.toStringAsFixed(2))) : '';
+      }
+      // Total Birds is typed in the weighing sheet (the Birds field is hidden for the cashier).
+      if (res.birds > 0) l.birds.text = _qty(res.birds);
+      l.syncWeightFields();
+    });
+  }
+
+  /// Tap-to-open summary of the retail weighing with the live totals + avg wt / bird.
+  Widget _retailWeighCard(_LineCtl l) {
+    String n(double v) => v == 0 ? '—' : _qty(double.parse(v.toStringAsFixed(2)));
+    final load = asDouble(l.extra['loadWeight']);
+    final empty = asDouble(l.extra['emptyWeight']);
+    final boxes = asDouble(l.extra['noOfTare']);
+    final birds = l.birdsV;
+    final live = (load - empty) > 0 ? load - empty : 0.0;
+    final avg = (birds > 0 && l.kgV > 0) ? l.kgV / birds : 0.0;
+    final has = load > 0 || empty > 0 || boxes > 0 || birds > 0;
+    final needs = _isRetailCashier && (load <= 0 || birds <= 0);
+    Widget stat(String k, String v, {Color? c}) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(k,
+                style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+            const SizedBox(height: 2),
+            Text(v,
+                style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w800,
+                    color: c ?? AppColors.textPrimary)),
+          ]),
+        );
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _openRetailWeights(l),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: has ? AppColors.primaryLight.withOpacity(0.6) : AppColors.bgPage,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: has ? AppColors.primaryIcon : AppColors.border),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.scale_rounded, size: 18, color: AppColors.indigo),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Weighing',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+            ),
+            Text(has ? 'Edit' : 'Open',
+                style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.primary)),
+            const Icon(Icons.chevron_right_rounded,
+                size: 18, color: AppColors.primary),
+          ]),
+          if (has) ...[
+            const SizedBox(height: 10),
+            Row(children: [
+              stat('Load', n(load)),
+              stat('Empty', n(empty)),
+              stat('Live', n(live), c: AppColors.indigo),
+              stat('Boxes', n(boxes)),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              stat('Total birds', n(birds)),
+              stat('Avg wt / bird',
+                  avg > 0 ? '${avg.toStringAsFixed(3)} kg' : '—',
+                  c: AppColors.indigo),
+              const Spacer(),
+              const Spacer(),
+            ]),
+          ] else
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                  needs
+                      ? 'Required: enter each weighing as Box | Load Wt and the Total Birds.'
+                      : 'Enter each weighing as Box | Load Wt, like the paper bill.',
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      color: needs ? AppColors.danger : AppColors.textMuted)),
+            ),
+        ]),
+      ),
+    );
+  }
+
   Future<void> _openWeights(_LineCtl l) async {
+    if (!_ws) {
+      await _openRetailWeights(l);
+      return;
+    }
     final res = await showTareWeightsSheet(
       context,
       birdsPerBox: _birdsPerBox,
@@ -2165,9 +2503,17 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       carryLoad: asDouble(l.extra['loadWeight']),
       carryBirds: _birdsPerBox ? l.birdsV : 0,
       carryNoOfBox: asDouble(l.extra['noOfTare']),
+      initialWeighings: l.extra['weighings'] is Map
+          ? Map<String, dynamic>.from(l.extra['weighings'] as Map)
+          : null,
     );
     if (res == null || !mounted) return;
     setState(() {
+      if (res.weighings != null) {
+        l.extra['weighings'] = res.weighings;
+      } else {
+        l.extra.remove('weighings');
+      }
       void put(String k, double v) {
         if (v > 0) {
           l.extra[k] = v;
@@ -2184,6 +2530,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         l.kg.text = live > 0 ? _qty(live) : '';
       }
       if (_birdsPerBox) l.birds.text = res.birds > 0 ? _qty(res.birds) : '';
+      l.syncWeightFields();
     });
   }
 
@@ -2226,6 +2573,8 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         l.extra.remove('loadWeight');
         l.extra.remove('emptyWeight');
         l.extra.remove('noOfTare');
+        l.extra.remove('weighings');
+        l.syncWeightFields();
       }
       if (l.newItemName != null) _pendingItems[l.newItemName!] = unit;
     });
@@ -2381,28 +2730,349 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     _toast('New item "$clean" will be added when you save');
   }
 
+  // ── Charges card stack: Wages · Expenses · TCS  ⇄  Additional Expenses (like the web) ──
+  // The card behind peeks out above the front one; tap it to bring it forward.
+  String _chargeCard = 'extra';
+
+  Widget _chargeStack() {
+    final chargesFront = _chargeCard == 'charges';
+    final chargesTotal = _wagesTotal + _expTotal + _tcsAmountV;
+
+    Widget head(IconData icon, String title, String value, {bool front = true}) =>
+        Row(children: [
+          Icon(icon, size: 17, color: front ? AppColors.indigo : AppColors.textMuted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(title,
+                style: TextStyle(
+                    fontSize: front ? 13 : 12.5,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: .2,
+                    color: front ? AppColors.textPrimary : AppColors.textSecondary)),
+          ),
+          Text(value,
+              style: TextStyle(
+                  fontSize: front ? 14 : 13,
+                  fontWeight: FontWeight.w800,
+                  color: front ? AppColors.indigo : AppColors.textSecondary)),
+        ]);
+
+    final chargesTitle = 'WAGES · EXPENSES · TCS';
+    final extraTitle = 'ADDITIONAL EXPENSES';
+    final chargesVal = chargesTotal > 0 ? _money(chargesTotal) : '—';
+    final extraVal = _extrasTotal > 0 ? _money(_extrasTotal) : '—';
+
+    final backStrip = Positioned(
+      top: 0,
+      left: 14,
+      right: 14,
+      height: 50,
+      child: GestureDetector(
+        onTap: () =>
+            setState(() => _chargeCard = chargesFront ? 'extra' : 'charges'),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
+          decoration: BoxDecoration(
+            color: chargesFront ? AppColors.amberLight : AppColors.indigoLight,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(14)),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: chargesFront
+              ? head(Icons.receipt_long_rounded, extraTitle, extraVal, front: false)
+              : head(Icons.account_balance_wallet_rounded, chargesTitle, chargesVal,
+                  front: false),
+        ),
+      ),
+    );
+
+    final frontCard = Padding(
+      padding: const EdgeInsets.only(top: 34),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppColors.border),
+          boxShadow: [
+            BoxShadow(
+                color: Colors.black.withOpacity(0.07),
+                blurRadius: 14,
+                offset: const Offset(0, 5)),
+          ],
+        ),
+        child: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 180),
+          child: Column(
+            key: ValueKey(_chargeCard),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              chargesFront
+                  ? head(Icons.account_balance_wallet_rounded, chargesTitle, chargesVal)
+                  : head(Icons.receipt_long_rounded, extraTitle, extraVal),
+              const SizedBox(height: 12),
+              if (chargesFront) ..._chargesBody() else ..._extraBody(),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    // back strip first, front card painted on top of it
+    return Stack(children: [backStrip, frontCard]);
+  }
+
+  List<Widget> _chargesBody() => [
+                  Row(children: [
+                    Expanded(
+                      child: _numField(
+                        _wages,
+                        _wagesBasis == 'kg' ? 'Wages (₹/kg)' : 'Wages (₹)',
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _numField(
+                        _expPerKg,
+                        _expensesBasis == 'kg'
+                            ? 'Expenses (₹/kg)'
+                            : 'Expenses (₹)',
+                      ),
+                    ),
+                  ]),
+                  const SizedBox(height: 10),
+                  _numField(_tcsAmount, 'TCS Amount (₹)'),
+      ];
+
+  List<Widget> _extraBody() => [
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text('Paid from their own account',
+                            style: TextStyle(
+                                fontSize: 11.5, color: AppColors.textMuted)),
+                      ),
+                      TextButton(
+                        onPressed: () =>
+                            setState(() => _extras.add(_ExpCtl())),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.primary,
+                          textStyle: const TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w700),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text('+ Add'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (_extras.isEmpty)
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                          vertical: 14, horizontal: 12),
+                      decoration: BoxDecoration(
+                        color: AppColors.bgPage,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text(
+                        'No extra expenses added.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontSize: 12, color: AppColors.textMuted),
+                      ),
+                    )
+                  else
+                    for (var i = 0; i < _extras.length; i++)
+                      Padding(
+                        key: ObjectKey(_extras[i]),
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(children: [
+                          Expanded(
+                            flex: 3,
+                            child: _SuggestField(
+                              label: 'Expense',
+                              initial: _extras[i].name.text,
+                              options: EXPENSE_PRESETS,
+                              onChanged: (v) => setState(
+                                  () => _extras[i].name.text = v),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              flex: 2,
+                              child: _numField(_extras[i].amount, '₹')),
+                          IconButton(
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.close_rounded,
+                                size: 20, color: AppColors.danger),
+                            onPressed: () => _removeExtra(i),
+                          ),
+                        ]),
+                      ),
+
+                  // Additional expenses are paid from their own account; "Exp Paid" is just their total.
+                  const SizedBox(height: 4),
+                  DropdownButtonFormField<String?>(
+                    value: _expAccountId,
+                    isExpanded: true,
+                    decoration:
+                        const InputDecoration(labelText: 'Exp paid from account'),
+                    items: [
+                      const DropdownMenuItem<String?>(
+                          value: null, child: Text('No account (record only)')),
+                      for (final a in widget.options.accounts)
+                        DropdownMenuItem<String?>(
+                          value: a.id,
+                          child: Text(a.displayLabel,
+                              overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (v) => setState(() => _expAccountId = v),
+                  ),
+                  if (_expAccount != null) ...[
+                    const SizedBox(height: 6),
+                    Row(children: [
+                      Expanded(
+                        child: Text(
+                          'Available: ${_money(_expAvailable)}',
+                          style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _expPaid > _expAvailable + 0.001
+                                  ? AppColors.danger
+                                  : AppColors.success),
+                        ),
+                      ),
+                      Text('Exp Paid: ${_money(_expPaid)}',
+                          style: const TextStyle(
+                              fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ]),
+                    if (_expPaid > _expAvailable + 0.001)
+                      const Padding(
+                        padding: EdgeInsets.only(top: 2),
+                        child: Text('Insufficient balance',
+                            style: TextStyle(
+                                fontSize: 11.5, color: AppColors.danger)),
+                      ),
+                  ],
+      ];
+
   Widget _lineCard(int i) {
     final l = _lines[i];
-    final perUnitLabel = l.extra['unit'] == 'piece' ? '₹/pc' : '₹/kg';
+    final isPiece = l.extra['unit'] == 'piece';
+    final perUnitLabel = isPiece ? '₹/pc' : '₹/kg';
     final discountLabel =
         l.discountMode == 'perKg' ? 'Discount ($perUnitLabel)' : 'Discount (₹)';
 
+    final paperRate = TextField(
+      controller: l.rate,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(labelText: 'Paper Rate ($perUnitLabel)'),
+      onChanged: (_) => setState(() => l.rateEdited = true),
+    );
+    final cuttingRate = TextField(
+      controller: l.cutting,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: 'Cutting Rate ($perUnitLabel)',
+        helperText: 'Used instead of Paper Rate',
+        helperMaxLines: 2,
+      ),
+      onChanged: (_) => setState(() {}),
+    );
+    final discountField = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          const Text('Discount',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary)),
+          const SizedBox(width: 8),
+          _discountToggle(l),
+        ]),
+        const SizedBox(height: 6),
+        TextField(
+          controller: l.discount,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: InputDecoration(labelText: discountLabel),
+          onChanged: (_) => setState(() {}),
+        ),
+        if (l.discountMode == 'perKg' && l.discV > 0)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, left: 2),
+            child: Text('= ${_money(_lineDiscountAmount(l))}',
+                style:
+                    const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+          ),
+      ],
+    );
+    // Amount strip: always at the bottom of the card, so the result of the line is easy to spot.
+    final amountStrip = Container(
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: AppColors.primaryLight,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(children: [
+        const Text('Amount',
+            style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textSecondary)),
+        if (l.discountMode == 'perKg' && l.discV > 0) ...[
+          const SizedBox(width: 8),
+          Text('(after ${_money(_lineDiscountAmount(l))} discount)',
+              style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+        ],
+        const Spacer(),
+        Text(_money(_net(l)),
+            style: const TextStyle(
+                fontSize: 17,
+                fontWeight: FontWeight.w800,
+                color: AppColors.primaryDark)),
+      ]),
+    );
+
     return Padding(
       key: ObjectKey(l),
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 12),
       child: AppCard(
-        padding: const EdgeInsets.all(12),
-        color: AppColors.bgPage,
+        padding: const EdgeInsets.all(14),
         child: Column(
           children: [
             Row(
               children: [
-                Text('Item ${i + 1}',
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 13)),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.indigoLight,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text('Item ${i + 1}',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 12,
+                          color: AppColors.indigo)),
+                ),
                 const SizedBox(width: 10),
                 _unitToggle(l),
                 const Spacer(),
+                if (!isPiece)
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Weighing & Load',
+                    icon: const Icon(Icons.scale_rounded,
+                        size: 20, color: AppColors.indigo),
+                    onPressed: () => _openWeights(l),
+                  ),
                 if (_lines.length > 1)
                   IconButton(
                     visualDensity: VisualDensity.compact,
@@ -2412,6 +3082,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   ),
               ],
             ),
+            const SizedBox(height: 6),
             _SuggestField(
               label: 'Item',
               initial: l.item.text,
@@ -2444,106 +3115,219 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
             Row(children: [
               Expanded(child: _sizeDropdown(l)),
               const SizedBox(width: 10),
-              Expanded(child: _numField(l.birds, 'Birds')),
+              Expanded(child: _numField(l.birds, 'No of Birds')),
             ]),
             const SizedBox(height: 10),
-            Row(children: [
-              Expanded(
-                  child: _numField(l.kg,
-                      _isPiece(l) ? 'Pieces (pc)' : 'Weight (kg)')),
-              const SizedBox(width: 10),
-              Expanded(
-                child: TextField(
-                  controller: l.rate,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(labelText: 'Rate ($perUnitLabel)'),
-                  onChanged: (_) => setState(() => l.rateEdited = true),
-                ),
-              ),
-            ]),
-            if (l.extra['unit'] != 'piece') ...[
-              const SizedBox(height: 6),
+            if (isPiece) ...[
               Row(children: [
-                OutlinedButton.icon(
-                  onPressed: () => _openWeights(l),
-                  icon: const Icon(Icons.scale_rounded, size: 16),
-                  label: const Text('Weights'),
-                  style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact),
+                Expanded(child: _numField(l.kg, 'Pieces (pc)')),
+                const SizedBox(width: 10),
+                Expanded(child: paperRate),
+              ]),
+            ] else ...[
+              Row(children: [
+                Expanded(
+                  child: TextField(
+                    controller: l.load,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(labelText: 'Load Wt (kg)'),
+                    onChanged: (_) => _onWeightField(l),
+                  ),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(
-                    (asDouble(l.extra['loadWeight']) > 0 ||
-                            asDouble(l.extra['emptyWeight']) > 0)
-                        ? 'Load ${_qty(asDouble(l.extra['loadWeight']))} · Box ${_qty(asDouble(l.extra['emptyWeight']))}'
-                            '${asDouble(l.extra['noOfTare']) > 0 ? ' · ${_qty(asDouble(l.extra['noOfTare']))} box' : ''}'
-                        : '',
-                    style: const TextStyle(
-                        fontSize: 11, color: AppColors.textMuted),
+                  child: TextField(
+                    controller: l.box,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'No of Box'),
+                    onChanged: (_) => _onWeightField(l),
                   ),
                 ),
               ]),
-            ],
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+              const SizedBox(height: 10),
+              Row(children: [
                 Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Text('Discount',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textSecondary)),
-                          const SizedBox(width: 8),
-                          _discountToggle(l),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: l.discount,
-                        keyboardType:
-                            const TextInputType.numberWithOptions(decimal: true),
-                        decoration:
-                            InputDecoration(labelText: discountLabel),
-                        onChanged: (_) => setState(() {}),
-                      ),
-                      if (l.discountMode == 'perKg' && l.discV > 0)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 4, left: 2),
-                          child: Text(
-                            '= ${_money(_lineDiscountAmount(l))}',
-                            style: const TextStyle(
-                                fontSize: 11, color: AppColors.textMuted),
-                          ),
-                        ),
-                    ],
+                  child: TextField(
+                    controller: l.empty,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration:
+                        const InputDecoration(labelText: 'Empty Box Wt (kg)'),
+                    onChanged: (_) => _onWeightField(l),
                   ),
                 ),
                 const SizedBox(width: 10),
-                Expanded(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 22),
-                    child: InputDecorator(
-                      decoration: const InputDecoration(labelText: 'Amount'),
-                      child: Text(_money(_net(l)),
-                          style:
-                              const TextStyle(fontWeight: FontWeight.w700)),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+                Expanded(child: _numField(l.kg, 'Live Wt (kg)')),
+              ]),
+              const SizedBox(height: 10),
+              Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Expanded(child: paperRate),
+                const SizedBox(width: 10),
+                Expanded(child: cuttingRate),
+              ]),
+            ],
+            if (isPiece) ...[
+              const SizedBox(height: 10),
+              cuttingRate,
+            ],
+            const SizedBox(height: 10),
+            discountField,
+            amountStrip,
           ],
         ),
       ),
     );
+  }
+
+  // ── Weighing & Load: one button above the items (like the web), picks the item first ──
+  Future<void> _openWeightsPicker() async {
+    final kg = <int>[
+      for (var i = 0; i < _lines.length; i++)
+        if (_lines[i].extra['unit'] != 'piece') i
+    ];
+    if (kg.isEmpty) {
+      _toast('Weighing is only for Kg items. Switch an item to Kg first.');
+      return;
+    }
+    if (kg.length == 1) {
+      await _openWeights(_lines[kg.first]);
+      return;
+    }
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Weighing & Load — which item?',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
+            ),
+          ),
+          for (final i in kg)
+            ListTile(
+              leading: const Icon(Icons.scale_rounded, color: AppColors.indigo),
+              title: Text(
+                  'Item ${i + 1}${_lines[i].item.text.trim().isEmpty ? '' : ' · ${_lines[i].item.text.trim()}'}'),
+              subtitle: Text(
+                  'Load ${_qty(asDouble(_lines[i].extra['loadWeight']))} kg · '
+                  'Box ${_qty(asDouble(_lines[i].extra['noOfTare']))}'),
+              onTap: () => Navigator.pop(ctx, i),
+            ),
+        ]),
+      ),
+    );
+    if (picked != null && mounted) await _openWeights(_lines[picked]);
+  }
+
+  Widget _itemsHeader() {
+    Widget pill(IconData icon, String label, VoidCallback onTap,
+            {bool filled = false}) =>
+        InkWell(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: filled ? AppColors.primary : AppColors.indigoLight,
+              borderRadius: BorderRadius.circular(20),
+            ),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon,
+                  size: 16, color: filled ? Colors.white : AppColors.indigo),
+              const SizedBox(width: 6),
+              Text(label,
+                  style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: filled ? Colors.white : AppColors.indigo)),
+            ]),
+          ),
+        );
+    return Row(children: [
+      const Expanded(child: SectionLabel('Items')),
+      pill(Icons.scale_rounded, 'Weighing & Load', _openWeightsPicker),
+      const SizedBox(width: 8),
+      pill(Icons.add_rounded, 'Add item',
+          () => setState(() => _lines.add(_LineCtl())),
+          filled: true),
+    ]);
+  }
+
+  /// Net Amount / Paid box: grey "AUTO" until typed, then a Reset link (same as the web).
+  Widget _autoAmountField({
+    required TextEditingController controller,
+    required String label,
+    required bool edited,
+    required VoidCallback onTyped,
+    required VoidCallback onReset,
+  }) {
+    return TextField(
+      controller: controller,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: edited
+            ? TextButton.icon(
+                onPressed: onReset,
+                icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                label: const Text('Reset'),
+                style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: AppColors.textMuted),
+              )
+            : const Padding(
+                padding: EdgeInsets.only(right: 12),
+                child: Center(
+                  widthFactor: 1,
+                  child: Text('AUTO',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.primary)),
+                ),
+              ),
+      ),
+      onChanged: (_) => onTyped(),
+    );
+  }
+
+  /// Total Birds / Kg / Box and the averages (same strip as the web items section).
+  Widget _statsBar() {
+    double sum(String k) =>
+        _lines.fold(0.0, (t, l) => t + asDouble(l.extra[k]));
+    final birds = _lines.fold(0.0, (t, l) => t + l.birdsV);
+    final boxes = sum('noOfTare');
+    final empty = sum('emptyWeight');
+    final load = sum('loadWeight');
+    String avg(double a, double b) => b > 0 && a > 0 ? (a / b).toStringAsFixed(3) : '—';
+    Widget chip(String k, String v) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+              color: AppColors.bgPage, borderRadius: BorderRadius.circular(8)),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(k,
+                    style: const TextStyle(
+                        fontSize: 10.5, color: AppColors.textMuted)),
+                Text(v,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w800)),
+              ]),
+        );
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      chip('Total Birds', _qty(birds)),
+      chip('Total Kg', _kgTotal.toStringAsFixed(2)),
+      chip('Total Box', _qty(boxes)),
+      chip('Avg Empty / Box', boxes > 0 ? '${avg(empty, boxes)} kg' : '—'),
+      chip('Avg Load / Box', boxes > 0 ? '${avg(load, boxes)} kg' : '—'),
+      chip('Avg Wt', birds > 0 ? '${avg(_kgTotal, birds)} kg' : '—'),
+    ]);
   }
 
   Widget _totalRow(String k, String v, {bool bold = false, Color? color}) =>
@@ -2652,8 +3436,6 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     final perUnitLabel = l.extra['unit'] == 'piece' ? '₹/pc' : '₹/kg';
     final discountLabel =
         l.discountMode == 'perKg' ? 'Disc ($perUnitLabel)' : 'Disc (₹)';
-    final hasWeights = asDouble(l.extra['loadWeight']) > 0 ||
-        asDouble(l.extra['emptyWeight']) > 0;
 
     return Padding(
       key: ObjectKey(l),
@@ -2743,8 +3525,11 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   const SizedBox(height: 10),
                   Row(children: [
                     Expanded(child: _sizeDropdown(l)),
-                    const SizedBox(width: 10),
-                    Expanded(child: _numField(l.birds, 'Birds')),
+                    // Retail cashier enters Total Birds in the Weighing section (as on web).
+                    if (!_isRetailCashier) ...[
+                      const SizedBox(width: 10),
+                      Expanded(child: _numField(l.birds, 'Birds')),
+                    ],
                   ]),
                   const SizedBox(height: 10),
                   Row(children: [
@@ -2768,14 +3553,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   ]),
                   const SizedBox(height: 10),
                   if (!_isPiece(l)) ...[
-                    OutlinedButton.icon(
-                      onPressed: () => _openWeights(l),
-                      icon: const Icon(Icons.scale_rounded, size: 18),
-                      label: const Text('Weights (load / box)'),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(44),
-                      ),
-                    ),
+                    _retailWeighCard(l),
                     const SizedBox(height: 10),
                   ],
                   Row(children: [
@@ -2793,20 +3571,6 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                     const SizedBox(width: 10),
                     _discountToggle(l),
                   ]),
-                  if (hasWeights)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 10),
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: _HintPill(
-                          icon: Icons.inventory_2_rounded,
-                          text:
-                              'Load ${_qty(asDouble(l.extra['loadWeight']))} · '
-                              'Box ${_qty(asDouble(l.extra['emptyWeight']))}'
-                              '${asDouble(l.extra['noOfTare']) > 0 ? ' · ${_qty(asDouble(l.extra['noOfTare']))} box' : ''}',
-                        ),
-                      ),
-                    ),
                 ],
               ),
             ),
@@ -3035,6 +3799,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
   @override
   Widget build(BuildContext context) {
     if (!_ws) return _buildRetailScaffold();
+    _syncAuto();
 
     final accounts = widget.options.accounts;
     final partyLabel = _ws ? 'Vendor' : 'Supplier';
@@ -3051,6 +3816,12 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
           AppCard(
             child: Column(
               children: [
+                TextField(
+                  controller: _ref,
+                  decoration: InputDecoration(
+                      labelText: _ws ? 'Bill no' : 'Invoice no'),
+                ),
+                const SizedBox(height: 12),
                 InkWell(
                   onTap: _pickDate,
                   child: InputDecorator(
@@ -3068,57 +3839,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   options: widget.options.suppliers,
                   onChanged: (v) => _party = v,
                 ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _ref,
-                  decoration: InputDecoration(
-                      labelText: _ws ? 'Bill no' : 'Invoice no'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          const SectionLabel('Items'),
-          const SizedBox(height: 8),
-          for (var i = 0; i < _lines.length; i++) _lineCard(i),
-          OutlinedButton.icon(
-            onPressed: () => setState(() => _lines.add(_LineCtl())),
-            icon: const Icon(Icons.add_rounded),
-            label: const Text('Add item'),
-          ),
-          if (_ws) ...[
-            const SizedBox(height: 16),
-            const SectionLabel('Charges & details'),
-            const SizedBox(height: 8),
-            AppCard(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const _SectionHeader(
-                    icon: Icons.payments_rounded,
-                    title: 'COSTS',
-                  ),
-                  const SizedBox(height: 12),
-                  Row(children: [
-                    Expanded(
-                      child: _numField(
-                        _wages,
-                        _wagesBasis == 'kg' ? 'Wages (₹/kg)' : 'Wages (₹)',
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _numField(
-                        _expPerKg,
-                        _expensesBasis == 'kg'
-                            ? 'Expenses (₹/kg)'
-                            : 'Expenses (₹)',
-                      ),
-                    ),
-                  ]),
-                  const SizedBox(height: 10),
-                  _numField(_tcsAmount, 'TCS Amount (₹)'),
+                if (_ws)
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     dense: true,
@@ -3129,84 +3850,30 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                     ),
                     value: _roff,
                     activeColor: AppColors.primary,
-                    onChanged: (v) => setState(() => _roff = v),
+                    onChanged: (v) => setState(() {
+                      _roff = v;
+                      _netEdited = false;
+                      _amtEdited = false;
+                    }),
                   ),
-
-                  const _SoftDivider(),
-
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: _SectionHeader(
-                          icon: Icons.receipt_long_rounded,
-                          title: 'EXTRA EXPENSES',
-                        ),
-                      ),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () =>
-                            setState(() => _extras.add(_ExpCtl())),
-                        style: TextButton.styleFrom(
-                          foregroundColor: AppColors.primary,
-                          textStyle: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        child: const Text('+ Add'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  if (_extras.isEmpty)
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 14, horizontal: 12),
-                      decoration: BoxDecoration(
-                        color: AppColors.bgPage,
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Text(
-                        'No extra expenses added.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            fontSize: 12, color: AppColors.textMuted),
-                      ),
-                    )
-                  else
-                    for (var i = 0; i < _extras.length; i++)
-                      Padding(
-                        key: ObjectKey(_extras[i]),
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Row(children: [
-                          Expanded(
-                            flex: 3,
-                            child: _SuggestField(
-                              label: 'Expense',
-                              initial: _extras[i].name.text,
-                              options: EXPENSE_PRESETS,
-                              onChanged: (v) => setState(
-                                  () => _extras[i].name.text = v),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                              flex: 2,
-                              child: _numField(_extras[i].amount, '₹')),
-                          IconButton(
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.close_rounded,
-                                size: 20, color: AppColors.danger),
-                            onPressed: () => _removeExtra(i),
-                          ),
-                        ]),
-                      ),
-
-                  const _SoftDivider(),
-
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          _itemsHeader(),
+          const SizedBox(height: 10),
+          for (var i = 0; i < _lines.length; i++) _lineCard(i),
+          const SizedBox(height: 2),
+          _statsBar(),
+          if (_ws) ...[
+            const SizedBox(height: 16),
+            const SectionLabel('Charges & details'),
+            const SizedBox(height: 8),
+            AppCard(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   const _SectionHeader(
                     icon: Icons.local_shipping_rounded,
                     title: 'FARM / TRANSPORT DETAILS',
@@ -3223,38 +3890,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                           icon: Icons.agriculture_rounded,
                           value: _farm.text,
                           options: _farmOptions.toList()..sort(),
-                          onChanged: (v) => setState(() {
-                            _farm.text = v;
-                            _applyFarmKm(v);
-                          }),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _DropdownWithAdd(
-                          label: 'Supervisor',
-                          icon: Icons.badge_rounded,
-                          value: _supervisor.text,
-                          options: _supervisorOptions.toList()..sort(),
-                          onChanged: (v) =>
-                              setState(() => _supervisor.text = v),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: _MultiSelectWithAdd(
-                          label: 'Vehicle No',
-                          icon: Icons.directions_car_rounded,
-                          value: _vehicle.text,
-                          options: _vehicleOptions.toList()..sort(),
-                          onChanged: (v) =>
-                              setState(() => _vehicle.text = v),
+                          onChanged: (v) => setState(() => _farm.text = v),
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -3272,12 +3908,40 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   ),
                   const SizedBox(height: 12),
 
-                  _MultiSelectWithAdd(
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: _DropdownWithAdd(
+                          label: 'Supervisor',
+                          icon: Icons.badge_rounded,
+                          value: _supervisor.text,
+                          options: _supervisorOptions.toList()..sort(),
+                          onChanged: (v) =>
+                              setState(() => _supervisor.text = v),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _DropdownWithAdd(
+                          label: 'Vehicle No',
+                          icon: Icons.directions_car_rounded,
+                          value: _vehicle.text,
+                          options: _vehicleOptions.toList()..sort(),
+                          onChanged: (v) =>
+                              setState(() => _onVehicleChanged(v)),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  _DropdownWithAdd(
                     label: 'Driver Name',
                     icon: Icons.person_outline_rounded,
                     value: _driverName.text,
                     options: _driverOptions.toList()..sort(),
-                    onChanged: (v) => setState(() => _driverName.text = v),
+                    onChanged: (v) => setState(() => _onDriverChanged(v)),
                   ),
                   const SizedBox(height: 12),
 
@@ -3347,18 +4011,8 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
 
                   const _SoftDivider(),
 
-                  const _SectionHeader(
-                    icon: Icons.notes_rounded,
-                    title: 'NOTES',
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _notes,
-                    maxLines: 2,
-                    decoration: const InputDecoration(
-                      hintText: 'Any additional notes…',
-                    ),
-                  ),
+                  const _SoftDivider(),
+                  _chargeStack(),
                 ],
               ),
             ),
@@ -3369,6 +4023,24 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
           AppCard(
             child: Column(
               children: [
+                if (_ws) ...[
+                  _autoAmountField(
+                    controller: _netCtl,
+                    label: 'Net Amount (₹)',
+                    edited: _netEdited,
+                    onTyped: () => setState(() => _netEdited = true),
+                    onReset: () => setState(() => _netEdited = false),
+                  ),
+                  const SizedBox(height: 12),
+                  _autoAmountField(
+                    controller: _amtCtl,
+                    label: 'Paid (₹)',
+                    edited: _amtEdited,
+                    onTyped: () => setState(() => _amtEdited = true),
+                    onReset: () => setState(() => _amtEdited = false),
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 DropdownButtonFormField<String?>(
                   value: _accountId,
                   isExpanded: true,
@@ -3388,6 +4060,38 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   ],
                   onChanged: (v) => setState(() => _accountId = v),
                 ),
+                if (_ws && _account != null) ...[
+                  const SizedBox(height: 6),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      _grand > _mainAvailable + 0.001
+                          ? 'Available: ${_money(_mainAvailable)} — insufficient, short by ${_money(_grand - _mainAvailable)}'
+                          : 'Available: ${_money(_mainAvailable)}',
+                      style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: _grand > _mainAvailable + 0.001
+                              ? AppColors.danger
+                              : AppColors.success),
+                    ),
+                  ),
+                ],
+                if (_ws) ...[
+                  const SizedBox(height: 14),
+                  const _SectionHeader(
+                    icon: Icons.notes_rounded,
+                    title: 'NOTES',
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _notes,
+                    maxLines: 2,
+                    decoration: const InputDecoration(
+                      hintText: 'Any additional notes…',
+                    ),
+                  ),
+                ],
                 if (!_ws) ...[
                   const SizedBox(height: 12),
                   _numField(_paid, 'Amount paid', prefix: '₹ '),
@@ -3406,10 +4110,11 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   _totalRow('Wages', _money(_wagesTotal)),
                 if (_ws && _expTotal > 0)
                   _totalRow('Expenses', _money(_expTotal)),
-                if (_ws && _transport > 0)
-                  _totalRow('Transport', _money(_transport)),
+                if (_ws && _transportCalc > 0)
+                  _totalRow('Transport', _money(_transportCalc)),
                 if (_ws && _extrasTotal > 0)
-                  _totalRow('Extra expenses', _money(_extrasTotal)),
+                  _totalRow('Extra expenses (paid separately)',
+                      _money(_extrasTotal)),
                 if (_ws && _tcsAmountV > 0)
                   _totalRow('TCS', _money(_tcsAmountV)),
                 const Divider(height: 18),
@@ -3417,8 +4122,12 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                 if (_ws && _account != null)
                   _totalRow(
                       'Debited from ${_account!.name}', _money(_grand),
-                      color: AppColors.danger)
-                else if (!_ws) ...[
+                      color: AppColors.danger),
+                if (_ws && _expAccount != null && _expPaid > 0)
+                  _totalRow('Expenses paid from ${_expAccount!.name}',
+                      _money(_expPaid),
+                      color: AppColors.danger),
+                if (!_ws) ...[
                   _totalRow('Paid', _money(_paidV),
                       color: AppColors.success),
                   _totalRow('Balance', _money(_grand - _paidV),

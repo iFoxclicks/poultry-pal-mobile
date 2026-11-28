@@ -28,7 +28,7 @@ class InvoiceService {
             children: [
               pw.Center(
                 child: pw.Text(
-                  'JAGADEESH POULTRY',
+                  'JEGADEESH POULTRY',
                   style: pw.TextStyle(
                       fontSize: 14, fontWeight: pw.FontWeight.bold),
                 ),
@@ -88,7 +88,7 @@ class InvoiceService {
 
       await Share.shareXFiles(
         [XFile(file.path)],
-        text: 'Invoice ${sale.billNo} - Rs.${sale.amount.toStringAsFixed(2)} - jagadeesh Poultry',
+        text: 'Invoice ${sale.billNo} - Rs.${sale.amount.toStringAsFixed(2)} - jegadeesh Poultry',
         sharePositionOrigin: shareOrigin ?? const Rect.fromLTWH(0, 0, 1, 1),
       );
     }
@@ -110,7 +110,7 @@ class InvoiceService {
             children: [
               pw.Center(
                 child: pw.Text(
-                  'JAGADEESH POULTRY - WHOLESALE',
+                  'JEGADEESH POULTRY - WHOLESALE',
                   style: pw.TextStyle(
                       fontSize: 16, fontWeight: pw.FontWeight.bold),
                 ),
@@ -184,7 +184,7 @@ class InvoiceService {
 
       await Share.shareXFiles(
         [XFile(file.path)],
-        text: 'Wholesale Invoice ${sale.invoice} - Rs.${sale.amount.toStringAsFixed(2)} - jagadeesh Poultry',
+        text: 'Wholesale Invoice ${sale.invoice} - Rs.${sale.amount.toStringAsFixed(2)} - jegadeesh Poultry',
         sharePositionOrigin: shareOrigin ?? const Rect.fromLTWH(0, 0, 1, 1),
       );
     }

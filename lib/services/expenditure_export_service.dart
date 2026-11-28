@@ -14,7 +14,7 @@ import '../utils/parsing.dart';
 /// (Expenses / By Head / Summary sheets) from the rows currently shown
 /// on screen, then shares it (mobile) or downloads it (web).
 class ExpenditureExportService {
-  static const _channel = MethodChannel('jagadeesh/downloads');
+  static const _channel = MethodChannel('jegadeesh/downloads');
 
   // Same palette as the web export.
   static const _titleBg = '#374151';

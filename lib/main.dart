@@ -27,17 +27,17 @@ Future<void> main() async {
     options: DefaultFirebaseOptions.currentPlatform,
   );
   PushNotificationService.listenForegroundMessages();
-  runApp(const JagadeeshPoultryApp());
+  runApp(const JegadeeshPoultryApp());
 }
 
-class JagadeeshPoultryApp extends StatefulWidget {
-  const JagadeeshPoultryApp({super.key});
+class JegadeeshPoultryApp extends StatefulWidget {
+  const JegadeeshPoultryApp({super.key});
 
   @override
-  State<JagadeeshPoultryApp> createState() => _JagadeeshPoultryAppState();
+  State<JegadeeshPoultryApp> createState() => _JegadeeshPoultryAppState();
 }
 
-class _JagadeeshPoultryAppState extends State<JagadeeshPoultryApp> {
+class _JegadeeshPoultryAppState extends State<JegadeeshPoultryApp> {
   late final DraftLifecycle _draftLifecycle;
 
   @override

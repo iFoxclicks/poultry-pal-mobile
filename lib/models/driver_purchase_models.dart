@@ -39,6 +39,7 @@ class DriverDraftItem {
   final double noOfTare;
   final List<String> slipIds; // Weight slip IDs for this item
   final List<BoxSet> sets; // boxes x birds-per-box lines
+  final String unit; // 'kg' | 'piece' (for piece items `kg` holds the piece count)
 
   const DriverDraftItem({
     required this.itemName,
@@ -50,11 +51,13 @@ class DriverDraftItem {
     this.noOfTare = 0,
     this.slipIds = const [],
     this.sets = const [],
+    this.unit = 'kg',
   });
 
   factory DriverDraftItem.fromJson(Map<String, dynamic> j) => DriverDraftItem(
         itemName: asString(j['itemName']),
         size: asString(j['size']),
+        unit: asString(j['unit']) == 'piece' ? 'piece' : 'kg',
         birds: asDouble(j['noOfBirds']),
         kg: asDouble(j['kgs']),
         loadWeight: asDouble(j['loadWeight']),
@@ -74,6 +77,7 @@ class DriverDraftItem {
   Map<String, dynamic> toJson() => {
         'itemName': itemName,
         if (size.isNotEmpty) 'size': size,
+        if (unit == 'piece') 'unit': unit,
         'noOfBirds': birds,
         'kgs': kg,
         if (loadWeight > 0) 'loadWeight': loadWeight,
@@ -277,6 +281,7 @@ class DriverDraft {
                 if (it.loadWeight > 0) 'loadWeight': it.loadWeight,
                 if (it.emptyWeight > 0) 'emptyWeight': it.emptyWeight,
                 if (it.noOfTare > 0) 'noOfTare': it.noOfTare,
+                if (it.unit == 'piece') 'unit': 'piece',
               },
             ),
         ],

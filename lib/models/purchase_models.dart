@@ -43,6 +43,9 @@ class PurchaseLine {
           'noOfTare',
           'discountMode',   // ₹ / ₹-per-kg toggle survives an edit
           'discountRate',   // raw per-kg input (only when mode = perKg)
+          'cuttingRate',    // wholesale: overrides the Paper (Rate Master) rate
+          'rateMasterRate', // wholesale: the Paper rate when a cutting rate was used
+          'weighings',      // wholesale: weighing rows exactly as entered
         ])
           if (j[k] != null) k: j[k],
       },
@@ -52,8 +55,10 @@ class PurchaseLine {
 
 class PurchaseExpenseRow {
   final String expense;
+  final String detail;
   final double amount;
-  const PurchaseExpenseRow({required this.expense, required this.amount});
+  const PurchaseExpenseRow(
+      {required this.expense, this.detail = '', required this.amount});
 }
 
 class PurchaseEntry {
@@ -90,6 +95,13 @@ class PurchaseEntry {
   final double transportAmount;
   final List<PurchaseExpenseRow> expenses;
 
+  // What the bill took out of the accounts. Additional expenses are paid from their own
+  // account (expensesAccountId) and are NOT part of the main Paid amount.
+  final double debitAmount;
+  final String expensesAccountId;
+  final double expensesPaid;
+  final bool expensesSeparate;
+
   bool get isWholesale => channel == 'wholesale';
 
   const PurchaseEntry({
@@ -123,6 +135,10 @@ class PurchaseEntry {
     this.transportRate = 0,
     this.transportAmount = 0,
     this.expenses = const [],
+    this.debitAmount = 0,
+    this.expensesAccountId = '',
+    this.expensesPaid = 0,
+    this.expensesSeparate = false,
   });
 
   factory PurchaseEntry.fromJson(Map<String, dynamic> j) {
@@ -140,7 +156,9 @@ class PurchaseEntry {
         ? rawExp
             .whereType<Map<String, dynamic>>()
             .map((m) => PurchaseExpenseRow(
-                expense: asString(m['expense']), amount: asDouble(m['amount'])))
+                expense: asString(m['expense']),
+                detail: asString(m['detail']),
+                amount: asDouble(m['amount'])))
             .toList()
         : <PurchaseExpenseRow>[];
     final firstItem = (rawItems is List && rawItems.isNotEmpty && rawItems.first is Map)
@@ -184,6 +202,10 @@ class PurchaseEntry {
       transportRate: asDouble(j['transportRate']),
       transportAmount: asDouble(j['transportAmount']),
       expenses: expenses,
+      debitAmount: asDouble(j['debitAmount']),
+      expensesAccountId: asString(j['expensesAccountId']),
+      expensesPaid: asDouble(j['expensesPaid']),
+      expensesSeparate: asBool(j['expensesSeparate']),
     );
   }
 }

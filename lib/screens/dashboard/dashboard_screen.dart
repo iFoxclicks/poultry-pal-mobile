@@ -19,6 +19,7 @@ import '../orders/cashier_orders_screen.dart';
 import '../inter_channel/inter_channel_screen.dart';
 import '../rates/rate_master_screen.dart';
 import '../group_master/group_master_screen.dart';
+import '../bird_photos/bird_photos_screen.dart';
 import '../purchase/purchase_screen.dart';
 import '../wholesale/wholesale_screen.dart';
 
@@ -320,40 +321,41 @@ class _HomeTabState extends State<_HomeTab> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              // Name gets its own full-width line so it is never squeezed out
+              // by the role pill or the action buttons.
               Text(
-                '${_greeting()}  ·  $dateText',
+                name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.textMuted,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                  color: AppColors.textPrimary,
                 ),
               ),
-              const SizedBox(height: 3),
-              Row(
+              const SizedBox(height: 4),
+              // Role + greeting/date wrap onto a second line on narrow phones
+              // instead of being cut off with "…".
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
                 children: [
-                  Flexible(
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                  ),
-                  if (user?.role != null) ...[
-                    const SizedBox(width: 8),
+                  if (user?.role != null)
                     StatusPill(
                       label: _roleLabel(user?.role),
                       fg: AppColors.primary,
                       bg: AppColors.primaryLight,
                     ),
-                  ],
+                  Text(
+                    '${_greeting()} · $dateText',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
                 ],
               ),
             ],
@@ -1284,6 +1286,17 @@ class _QuickActions extends StatelessWidget {
           () => Navigator.of(context)
               .push(MaterialPageRoute(builder: (_) => const GroupMasterScreen())),
         ),
+      // Bird photos: staff set the pictures customers see when ordering.
+      if (context.read<AuthProvider>().user?.isAdmin == true ||
+          context.read<AuthProvider>().user?.isCashier == true ||
+          context.read<AuthProvider>().user?.isAccountant == true)
+        _QuickAction(
+          Icons.add_photo_alternate_rounded,
+          'Photos',
+          AppColors.teal,
+          () => Navigator.of(context)
+              .push(MaterialPageRoute(builder: (_) => const BirdPhotosScreen())),
+        ),
     ];
 
     // Hide anything that already has a tab in the bottom navigation
@@ -1292,49 +1305,62 @@ class _QuickActions extends StatelessWidget {
 
     return AppCard(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final a in actions)
-            Expanded(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  onTap: a.onTap,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 48,
-                          height: 48,
-                          decoration: BoxDecoration(
-                            color: a.color.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(15),
-                          ),
-                          child: Icon(a.icon, color: a.color, size: 23),
-                      ),
-                      const SizedBox(height: 7),
-                      Text(
-                        a.label,
-                        textAlign: TextAlign.center,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Always lay the actions out in two even rows.
+          final width = constraints.maxWidth;
+          final cols = ((actions.length + 1) ~/ 2).clamp(1, 6);
+          final tileW = (width / cols).floorToDouble();
+          return Wrap(
+            alignment: WrapAlignment.start,
+            runSpacing: 12,
+            children: [
+              for (final a in actions)
+                SizedBox(
+                  width: tileW,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AppRadius.md),
+                      onTap: a.onTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 48,
+                              height: 48,
+                              decoration: BoxDecoration(
+                                color: a.color.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(15),
+                              ),
+                              child: Icon(a.icon, color: a.color, size: 23),
+                            ),
+                            const SizedBox(height: 7),
+                            // Shrinks slightly on narrow phones instead of "Attenda…"
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                a.label,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
-              ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }

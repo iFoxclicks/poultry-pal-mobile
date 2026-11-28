@@ -8,6 +8,7 @@ import '../../services/driver_purchase_service.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
+import '../../widgets/name_photo.dart';
 import '../../widgets/tare_weights_sheet.dart';
 import 'dart:typed_data';
 import '../../widgets/slip_photos.dart';
@@ -165,6 +166,7 @@ class _DriverPurchaseScreenState extends State<DriverPurchaseScreen> {
   @override
   void initState() {
     super.initState();
+    NamePhotoCache.ensureLoaded();
     _load();
   }
 
@@ -584,6 +586,8 @@ class _DriverPurchaseScreenState extends State<DriverPurchaseScreen> {
 class _DLine {
   String item = '';
   String size = '';
+  String unit = 'kg'; // 'kg' | 'piece'
+  bool get isPiece => unit == 'piece';
   final birds = TextEditingController();
   final kg = TextEditingController();
   final load = TextEditingController();
@@ -758,7 +762,8 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
   bool _saving = false;
 
   double get _totalExpenses => _expenses.fold(0.0, (s, x) => s + x.amt);
-  double get _totalKg => _lines.fold(0.0, (s, l) => s + l._v(l.kg));
+  double get _totalKg =>
+      _lines.fold(0.0, (s, l) => s + (l.isPiece ? 0.0 : l._v(l.kg)));
   double get _totalBirds => _lines.fold(0.0, (s, l) => s + l._v(l.birds));
 
   @override
@@ -832,6 +837,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
           _DLine()
             ..item = it.itemName
             ..size = _normSize(it.size)
+            ..unit = it.unit
             ..birds.text = _blank0(it.birds)
             ..kg.text = _blank0(it.kg)
             ..load.text = _blank0(it.loadWeight)
@@ -888,8 +894,103 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
 
   Future<void> _pickItem(_DLine l) async {
     final names = widget.options.items.map((i) => i.name).toList();
-    final v = await pickFromList(context, 'Select item', names);
-    if (v != null) setState(() => l.item = v);
+    final v = await pickWithPhotos(context, 'Select item', names);
+    if (v == null) return;
+    setState(() {
+      l.item = v;
+      // Same as the web: picking a stock item takes that item's unit (Kg / Piece).
+      for (final o in widget.options.items) {
+        if (o.name.trim().toLowerCase() == v.trim().toLowerCase()) {
+          _setUnit(l, o.unit.toLowerCase().startsWith('p') ? 'piece' : 'kg');
+          break;
+        }
+      }
+    });
+  }
+
+  /// Kg / Piece toggle. Pieces have no load, box or weighing lines, so those are cleared.
+  void _setUnit(_DLine l, String unit) {
+    if (l.unit == unit) return;
+    l.unit = unit;
+    if (unit == 'piece') {
+      l.load.clear();
+      l.empty.clear();
+      l.box.clear();
+      l.legacy = false;
+      for (final s in l.sets) {
+        s.dispose();
+      }
+      l.sets.clear();
+    }
+  }
+
+  Widget _unitToggle(_DLine l) {
+    Widget btn(String unit, String label) {
+      final active = l.unit == unit;
+      return GestureDetector(
+        onTap: () => setState(() => _setUnit(l, unit)),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: active ? Colors.white : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          child: Text(label,
+              style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: active ? AppColors.primary : AppColors.textMuted)),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+          color: AppColors.bgPage, borderRadius: BorderRadius.circular(6)),
+      child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [btn('kg', 'Kg'), btn('piece', 'Pc')]),
+    );
+  }
+
+  /// Total Birds / Kg / Box and the averages (same strip as the web items section).
+  Widget _statsBar() {
+    double sum(TextEditingController Function(_DLine) f) =>
+        _lines.fold(0.0, (t, l) => t + l._v(f(l)));
+    final birds = _totalBirds;
+    final boxes = sum((l) => l.box);
+    final empty = sum((l) => l.empty);
+    final load = sum((l) => l.load);
+    final kg = _lines.fold(0.0, (t, l) => t + (l.isPiece ? 0.0 : l._v(l.kg)));
+    String avg(double a, double b) =>
+        a > 0 && b > 0 ? '${(a / b).toStringAsFixed(3)} kg' : '—';
+    Widget chip(String k, String v) => Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: AppColors.border),
+              borderRadius: BorderRadius.circular(8)),
+          child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(k,
+                    style: const TextStyle(
+                        fontSize: 10.5, color: AppColors.textMuted)),
+                Text(v,
+                    style: const TextStyle(
+                        fontSize: 14, fontWeight: FontWeight.w800)),
+              ]),
+        );
+    return Wrap(spacing: 8, runSpacing: 8, children: [
+      chip('Total Birds', _qty(birds)),
+      chip('Total Kg', kg.toStringAsFixed(2)),
+      chip('Total Box', _qty(boxes)),
+      chip('Avg Empty / Box', avg(empty, boxes)),
+      chip('Avg Load / Box', avg(load, boxes)),
+      chip('Avg Wt', avg(kg, birds)),
+    ]);
   }
 
   void _recalcKg(_DLine l) {
@@ -1238,6 +1339,8 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+                _unitToggle(l),
+                const SizedBox(width: 6),
                 if (live > 0)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -1245,7 +1348,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
                       color: AppColors.primaryLight,
                       borderRadius: BorderRadius.circular(20),
                     ),
-                    child: Text('${_qty(live)} kg',
+                    child: Text('${_qty(live)} ${l.isPiece ? 'pc' : 'kg'}',
                         style: const TextStyle(
                             fontSize: 11.5,
                             color: AppColors.primary,
@@ -1281,9 +1384,15 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
                           onTap: () => _pickItem(l),
                           borderRadius: BorderRadius.circular(8),
                           child: InputDecorator(
-                            decoration: const InputDecoration(
+                            decoration: InputDecoration(
                               labelText: 'Item',
-                              prefixIcon: Icon(Icons.inventory_2_outlined),
+                              prefixIcon: l.item.isEmpty
+                                  ? const Icon(Icons.inventory_2_outlined)
+                                  : Padding(
+                                      padding: const EdgeInsets.all(8),
+                                      child: NamePhoto(
+                                          name: l.item, size: 32, radius: 8),
+                                    ),
                             ),
                             child: Text(
                               l.item.isEmpty ? 'Select item' : l.item,
@@ -1313,44 +1422,51 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
                   ],
                 ),
                 const SizedBox(height: 10),
-                _setsBlock(l),
-                const SizedBox(height: 10),
-                Row(children: [
-                  Expanded(
-                      child: _num(l.load, 'Load wt (kg)',
-                          icon: Icons.arrow_downward_rounded,
-                          onChanged: (_) => _recalcKg(l))),
-                  const SizedBox(width: 10),
-                  Expanded(
-                      child: _num(l.empty, 'Empty wt (kg)',
-                          icon: Icons.arrow_upward_rounded,
-                          onChanged: (_) => _recalcKg(l))),
-                ]),
-                const SizedBox(height: 10),
-                // Old entries (no box lines) keep the two manual boxes.
-                if (l.legacy && !l.hasSets)
+                if (!l.isPiece) ...[
+                  _setsBlock(l),
+                  const SizedBox(height: 10),
                   Row(children: [
                     Expanded(
-                        child: _num(l.box, 'No. of box',
-                            icon: Icons.inventory_2_outlined)),
+                        child: _num(l.load, 'Load wt (kg)',
+                            icon: Icons.arrow_downward_rounded,
+                            onChanged: (_) => _recalcKg(l))),
                     const SizedBox(width: 10),
                     Expanded(
-                        child: _num(l.birds, 'No. of birds',
-                            icon: Icons.egg_alt_outlined)),
-                  ])
-                else
-                  _lineSummary(l),
-                const SizedBox(height: 6),
-                TareWeightsButton(
-                  onPressed: () => _openWeights(l),
-                  load: l._v(l.load),
-                  box: l._v(l.empty),
-                  noOfBox: l._v(l.box),
-                ),
+                        child: _num(l.empty, 'Empty wt (kg)',
+                            icon: Icons.arrow_upward_rounded,
+                            onChanged: (_) => _recalcKg(l))),
+                  ]),
+                  const SizedBox(height: 10),
+                  // Old entries (no box lines) keep the two manual boxes.
+                  if (l.legacy && !l.hasSets)
+                    Row(children: [
+                      Expanded(
+                          child: _num(l.box, 'No. of box',
+                              icon: Icons.inventory_2_outlined)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                          child: _num(l.birds, 'No. of birds',
+                              icon: Icons.egg_alt_outlined)),
+                    ])
+                  else
+                    _lineSummary(l),
+                  const SizedBox(height: 6),
+                  TareWeightsButton(
+                    onPressed: () => _openWeights(l),
+                    load: l._v(l.load),
+                    box: l._v(l.empty),
+                    noOfBox: l._v(l.box),
+                  ),
+                ] else
+                  _num(l.birds, 'No. of birds',
+                      icon: Icons.egg_alt_outlined,
+                      onChanged: (_) => setState(() {})),
                 const SizedBox(height: 10),
                 Row(children: [
                   Expanded(
-                    child: _num(l.kg, 'Net weight (kg)', icon: Icons.scale_outlined),
+                    child: _num(l.kg, l.isPiece ? 'Pieces (pc)' : 'Net weight (kg)',
+                        icon: Icons.scale_outlined,
+                        onChanged: (_) => setState(() {})),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -1546,6 +1662,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
           DriverDraftItem(
             itemName: l.item,
             size: l.size,
+            unit: l.unit,
             birds: l._v(l.birds),
             kg: l._v(l.kg),
             loadWeight: l._v(l.load),
@@ -1593,6 +1710,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
         updatedItems.add(DriverDraftItem(
           itemName: l.item,
           size: l.size,
+          unit: l.unit,
           birds: l._v(l.birds),
           kg: l._v(l.kg),
           loadWeight: l._v(l.load),
@@ -1827,6 +1945,8 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
                   borderRadius: BorderRadius.circular(AppRadius.md)),
             ),
           ),
+          const SizedBox(height: 10),
+          _statsBar(),
           const SizedBox(height: 16),
 
           _expenseSection(),

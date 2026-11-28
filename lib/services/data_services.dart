@@ -560,7 +560,10 @@ class OrderService {
       final sizes = (m['sizes'] is List ? m['sizes'] as List : const [])
           .map((e) => e.toString())
           .toList();
-      return BirdTypeOption(name: asString(m['name']), sizes: sizes);
+      return BirdTypeOption(
+          name: asString(m['name']),
+          sizes: sizes,
+          image: asStringOrNull(m['image']));
     }).toList();
     final cuts = listOf(res, 'cuts').map((e) => e.toString()).toList();
     final channel = asString(res['channel']) == 'wholesale' ? 'wholesale' : 'retail';
@@ -599,5 +602,30 @@ class OrderService {
       'status': status,
       if (staffNote != null && staffNote.isNotEmpty) 'staffNote': staffNote,
     });
+  }
+}
+
+/// Staff-managed photos of bird types (shown to customers on the order screen).
+class BirdImageService {
+  /// { lower-case name : base64 jpeg }
+  static Future<Map<String, String>> list() async {
+    final res = await ApiClient.get('/bird-images');
+    final m = res is Map ? res['images'] : null;
+    if (m is! Map) return {};
+    return m.map((k, v) => MapEntry(k.toString(), v.toString()));
+  }
+
+  /// Expense head names (so staff can put a picture on each head).
+  static Future<List<String>> heads() async {
+    final res = await ApiClient.get('/bird-images');
+    return listOf(res, 'heads').map((e) => e.toString()).toList();
+  }
+
+  static Future<void> save(String name, String base64Jpeg) async {
+    await ApiClient.put('/bird-images', {'name': name, 'image': base64Jpeg});
+  }
+
+  static Future<void> remove(String name) async {
+    await ApiClient.delete('/bird-images?name=${Uri.encodeQueryComponent(name)}');
   }
 }

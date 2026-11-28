@@ -97,6 +97,17 @@ class ApiClient {
     return _handle(res);
   }
 
+  static Future<dynamic> put(String path, Map<String, dynamic> body,
+      {bool auth = true}) async {
+    final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
+    final res = await http.put(
+      uri,
+      headers: await _headers(auth: auth),
+      body: jsonEncode(body),
+    );
+    return _handle(res);
+  }
+
   static Future<dynamic> delete(String path, {bool auth = true}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
     final res = await http.delete(uri, headers: await _headers(auth: auth));

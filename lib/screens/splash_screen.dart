@@ -77,7 +77,7 @@ class _SplashScreenState extends State<SplashScreen> {
             ),
             const SizedBox(height: 20),
             const Text(
-              'Jagadeesh Poultry',
+              'Jegadeesh Poultry',
               style: TextStyle(
                 color: Colors.white,
                 fontSize: 22,

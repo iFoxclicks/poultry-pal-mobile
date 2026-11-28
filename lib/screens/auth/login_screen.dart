@@ -140,7 +140,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 18),
                     const Text(
-                      'Jagadeesh Poultry',
+                      'Jegadeesh Poultry',
                       style: TextStyle(
                         fontSize: 24,
                         fontWeight: FontWeight.w700,

@@ -13,6 +13,7 @@ import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
 import '../../widgets/search_picker.dart';
+import '../../widgets/bill_weighing_sheet.dart';
 import '../../widgets/tare_weights_sheet.dart';
 
 // Forms for the two wholesale pages:
@@ -1146,6 +1147,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
   final _load = TextEditingController();
   final _box = TextEditingController();
   double _noOfBox = 0; // No. of Box from the Weights popup
+  Map<String, dynamic>? _weighings; // bill-style rows, so the sheet reopens as typed
+  String _weighSig = ''; // load|box|boxes|birds the rows added up to
   final _rate = TextEditingController();
   final _adjust = TextEditingController();
   final List<WsTypeLine> _lines = [];
@@ -1334,6 +1337,24 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     return widget.history
         .where((h) => h.billNo.trim() == bill && h.id != widget.editing?.id)
         .toList();
+  }
+
+  /// A new bill is billed per stock item (size): Original birds / load follow the selected
+  /// stock (same as the web). Bills with a purchase or earlier dispatches keep their own.
+  void _originalsFromStock() {
+    if (_isEdit) return;
+    final bill = _billNo.text.trim();
+    if (bill.isNotEmpty &&
+        (_o.purchaseBills.any((p) => p.billNo.trim() == bill) ||
+            _siblings.isNotEmpty)) {
+      return;
+    }
+    final st = _o.stockById(_stockId);
+    if (st == null) return;
+    final birds = st.birdQty ?? st.value;
+    final kg = st.kgQty ?? st.value;
+    _origBirds.text = birds > 0 ? _qty(birds) : '';
+    _origLoad.text = kg > 0 ? _qty(_r2(kg)) : '';
   }
 
   /// Fill original birds / load from the purchase bill, else from earlier dispatches of this bill.
@@ -1610,6 +1631,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       _lines.add(line);
       _stockId = '';
       _noOfBox = 0;
+      _weighings = null;
+      _weighSig = '';
       for (final c in [_birds, _load, _box, _rate]) {
         c.clear();
       }
@@ -1710,16 +1733,20 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     }
   }
 
-  /// Weights popup: enter ONE box's load / box weight and the No. of Box — both are
-  /// multiplied (same as the web "Box Weight" helper).
+  String _sigNow() =>
+      '${_qty(_r2(asDouble(_load.text)))}|${_qty(_r2(asDouble(_box.text)))}|${_qty(_noOfBox)}|${_qty(asDouble(_birds.text))}';
+
+  /// Bill-style weighing sheet (Box | Load Wt rows, like the paper bill — same as the web).
+  /// Rows are reopened as typed unless Load / Box / Birds were edited by hand since.
   Future<void> _openWeights() async {
-    final res = await showTareWeightsSheet(
+    final same = _weighings != null && _weighSig == _sigNow();
+    final res = await showBillWeighingSheet(
       context,
-      birdsPerBox: true,
       carryBox: asDouble(_box.text),
       carryLoad: asDouble(_load.text),
       carryBirds: asDouble(_birds.text),
       carryNoOfBox: _noOfBox,
+      initialWeighings: same ? _weighings : null,
     );
     if (res == null || !mounted) return;
     setState(() {
@@ -1727,7 +1754,65 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       _box.text = res.box > 0 ? _qty(_r2(res.box)) : '';
       _noOfBox = res.noOfBox;
       if (res.birds > 0) _birds.text = _qty(res.birds);
+      _weighings = res.weighings;
+      _weighSig = _sigNow();
     });
+  }
+
+  /// Tap-to-open summary of the bill weighing (Box | Load rows) with the live totals.
+  Widget _weighCard(double? live) {
+    final load = asDouble(_load.text);
+    final box = asDouble(_box.text);
+    final has = load > 0 || box > 0 || _noOfBox > 0;
+    Widget stat(String k, String v, {Color? c}) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(k, style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+            const SizedBox(height: 2),
+            Text(v,
+                style: TextStyle(
+                    fontSize: 14.5, fontWeight: FontWeight.w800, color: c ?? AppColors.textPrimary)),
+          ]),
+        );
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: _openWeights,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: has ? AppColors.primaryLight.withOpacity(0.6) : AppColors.bgPage,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: has ? AppColors.primaryIcon : AppColors.border),
+        ),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Icon(Icons.scale_rounded, size: 18, color: AppColors.indigo),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text('Weighing (bill)',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w800)),
+            ),
+            Text(has ? 'Edit' : 'Open',
+                style: const TextStyle(
+                    fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.primary)),
+            const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.primary),
+          ]),
+          if (has) ...[
+            const SizedBox(height: 10),
+            Row(children: [
+              stat('Load', _qty(_r2(load))),
+              stat('Empty', _qty(_r2(box))),
+              stat('Live', live == null ? '—' : _qty(_r2(live)), c: AppColors.indigo),
+              stat('Boxes', _noOfBox > 0 ? _qty(_noOfBox) : '—'),
+            ]),
+          ] else
+            const Padding(
+              padding: EdgeInsets.only(top: 4),
+              child: Text('Enter each weighing as Box | Load Wt, like the paper bill.',
+                  style: TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
+            ),
+        ]),
+      ),
+    );
   }
 
   Widget _typeEntry() {
@@ -1751,6 +1836,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         onChanged: (v) => setState(() {
           _stockId = v ?? '';
           _syncRate();
+          _originalsFromStock();
         }),
       ),
       Align(
@@ -1762,6 +1848,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         ),
       ),
       const SizedBox(height: 4),
+      _weighCard(live),
+      const SizedBox(height: 12),
       Row(children: [
         Expanded(child: _numField(_birds, 'Birds', onChanged: (_) => setState(() {}))),
         const SizedBox(width: 10),
@@ -1769,22 +1857,16 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       ]),
       const SizedBox(height: 12),
       Row(children: [
-        Expanded(child: _numField(_box, 'Box weight', onChanged: (_) => setState(() {}))),
+        Expanded(child: _numField(_box, 'Empty box wt (kg)', onChanged: (_) => setState(() {}))),
         const SizedBox(width: 10),
         Expanded(
           child: InputDecorator(
             decoration: const InputDecoration(labelText: 'Live weight (kg)', filled: true),
-            child: Text(live == null ? '—' : _qty(_r2(live))),
+            child: Text(live == null ? '—' : _qty(_r2(live)),
+                style: const TextStyle(fontWeight: FontWeight.w800, color: AppColors.indigo)),
           ),
         ),
       ]),
-      const SizedBox(height: 6),
-      TareWeightsButton(
-        onPressed: _openWeights,
-        load: asDouble(_load.text),
-        box: asDouble(_box.text),
-        noOfBox: _noOfBox,
-      ),
       const SizedBox(height: 12),
       Row(children: [
         Expanded(

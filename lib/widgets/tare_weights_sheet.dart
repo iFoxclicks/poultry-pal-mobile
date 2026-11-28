@@ -14,7 +14,14 @@ double _tn(TextEditingController c) => double.tryParse(c.text.trim()) ?? 0;
 
 class TareWeightsResult {
   final double box, load, noOfBox, birds;
-  const TareWeightsResult(this.box, this.load, this.noOfBox, this.birds);
+
+  /// The weighing rows exactly as typed, in the web's `weighings` shape:
+  /// {rows:[{load,birds,perBox,noOfTare,tare}], carry:{tare,load,birds,noOfTare},
+  /// multiplyLoad, multiplyBox}. Null when nothing was entered. Saved with the
+  /// purchase item so an edit can show the rows again.
+  final Map<String, dynamic>? weighings;
+  const TareWeightsResult(this.box, this.load, this.noOfBox, this.birds,
+      [this.weighings]);
 
   /// Live (net) weight = Load − Box, never negative.
   double get live => (load - box) > 0 ? load - box : 0;
@@ -31,6 +38,7 @@ Future<TareWeightsResult?> showTareWeightsSheet(
   double carryLoad = 0,
   double carryBirds = 0,
   double carryNoOfBox = 0,
+  Map<String, dynamic>? initialWeighings,
 }) {
   return showModalBottomSheet<TareWeightsResult>(
     context: context,
@@ -45,6 +53,7 @@ Future<TareWeightsResult?> showTareWeightsSheet(
       carryLoad: carryLoad,
       carryBirds: birdsPerBox ? carryBirds : 0,
       carryNoOfBox: carryNoOfBox,
+      initialWeighings: initialWeighings,
     ),
   );
 }
@@ -103,6 +112,10 @@ class _WeightRowCtl {
 class TareWeightsSheet extends StatefulWidget {
   final bool birdsPerBox;
   final double carryBox, carryLoad, carryBirds, carryNoOfBox;
+
+  /// Saved weighing rows (web `weighings` shape). When given, they are shown
+  /// as separate weighings instead of one "Already entered" line.
+  final Map<String, dynamic>? initialWeighings;
   const TareWeightsSheet({
     super.key,
     required this.birdsPerBox,
@@ -110,6 +123,7 @@ class TareWeightsSheet extends StatefulWidget {
     required this.carryLoad,
     required this.carryBirds,
     required this.carryNoOfBox,
+    this.initialWeighings,
   });
 
   @override
@@ -129,6 +143,102 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
   bool _multiplyBox = true;
   bool get _multiply => _multiplyLoad || _multiplyBox;
   int? _focusRow;
+
+  // "Already entered" values are editable: one field each, kept in sync with _c*.
+  late final _cBirdsCtl = TextEditingController(text: _cBirds > 0 ? _tq(_cBirds) : '');
+  late final _cNoOfBoxCtl = TextEditingController(text: _cNoOfBox > 0 ? _tq(_cNoOfBox) : '');
+  late final _cLoadCtl = TextEditingController(text: _cLoad > 0 ? _tq(_cLoad) : '');
+  late final _cBoxCtl = TextEditingController(text: _cBox > 0 ? _tq(_cBox) : '');
+
+  Widget _carryField(TextEditingController c, String label, ValueChanged<double> onVal,
+      {bool whole = false}) {
+    return TextField(
+      controller: c,
+      keyboardType: TextInputType.numberWithOptions(decimal: !whole),
+      textAlign: TextAlign.right,
+      decoration: InputDecoration(labelText: label, isDense: true, filled: true, fillColor: Colors.white),
+      onChanged: (v) => setState(() {
+        final d = double.tryParse(v.trim()) ?? 0;
+        onVal(d < 0 ? 0 : d);
+      }),
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _restore(widget.initialWeighings);
+  }
+
+  static String _ts(dynamic v) {
+    final d = v is num ? v.toDouble() : double.tryParse('$v') ?? 0;
+    return d == 0 ? '' : _tq(d);
+  }
+
+  static double _td(dynamic v) =>
+      v is num ? v.toDouble() : double.tryParse('${v ?? ''}') ?? 0;
+
+  void _restore(Map<String, dynamic>? w) {
+    final rows = w?['rows'];
+    if (w == null || rows is! List || rows.isEmpty) return;
+    for (final r in _rows) {
+      r.dispose();
+    }
+    _rows.clear();
+    for (final raw in rows) {
+      if (raw is! Map) continue;
+      final r = _WeightRowCtl();
+      r.load.text = _ts(raw['load']);
+      r.noOfBox.text = _ts(raw['noOfTare']);
+      r.perBox.text = _ts(raw['perBox']);
+      r.box.text = _ts(raw['tare']);
+      _rows.add(r);
+    }
+    if (_rows.isEmpty) _rows.add(_WeightRowCtl());
+    final c = w['carry'];
+    if (c is Map) {
+      _cBox = _td(c['tare']);
+      _cLoad = _td(c['load']);
+      _cBirds = widget.birdsPerBox ? _td(c['birds']) : 0;
+      _cNoOfBox = _td(c['noOfTare']);
+    }
+    _multiplyLoad = w['multiplyLoad'] == true;
+    _multiplyBox = w['multiplyBox'] == true;
+  }
+
+  /// Rows as typed, for saving with the purchase item. Null when empty.
+  Map<String, dynamic>? _weighingsJson() {
+    final any = _rows.any((r) =>
+            r.load.text.trim().isNotEmpty ||
+            r.noOfBox.text.trim().isNotEmpty ||
+            r.perBox.text.trim().isNotEmpty ||
+            r.box.text.trim().isNotEmpty) ||
+        _cLoad > 0 ||
+        _cBox > 0 ||
+        _cNoOfBox > 0 ||
+        _cBirds > 0;
+    if (!any) return null;
+    return {
+      'rows': [
+        for (final r in _rows)
+          {
+            'load': r.load.text.trim(),
+            'birds': '',
+            'perBox': r.perBox.text.trim(),
+            'noOfTare': r.noOfBox.text.trim(),
+            'tare': r.box.text.trim(),
+          }
+      ],
+      'carry': {
+        'tare': _cBox,
+        'load': _cLoad,
+        'birds': widget.birdsPerBox ? _cBirds : 0,
+        'noOfTare': _cNoOfBox,
+      },
+      'multiplyLoad': _multiplyLoad,
+      'multiplyBox': _multiplyBox,
+    };
+  }
 
   @override
   void dispose() {
@@ -301,8 +411,12 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
   @override
   Widget build(BuildContext context) {
     final tooHigh = _totalLoad > 0 && _totalBox > _totalLoad;
-    final hasCarry =
-        _cLoad > 0 || _cBox > 0 || (widget.birdsPerBox && _cBirds > 0);
+    final hasCarry = _cLoad > 0 ||
+        _cBox > 0 ||
+        _cNoOfBox > 0 ||
+        (widget.birdsPerBox && _cBirds > 0) ||
+        _cLoadCtl.text.isNotEmpty ||
+        _cBoxCtl.text.isNotEmpty;
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: Column(
@@ -338,33 +452,55 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
                 if (hasCarry)
                   Container(
                     margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+                    padding: const EdgeInsets.fromLTRB(12, 6, 8, 10),
                     decoration: BoxDecoration(
                         color: AppColors.bgPage,
                         borderRadius: BorderRadius.circular(10)),
-                    child: Row(children: [
-                      Expanded(
-                        child: Text(
-                          'Already entered: '
-                          '${widget.birdsPerBox && _cBirds > 0 ? 'Birds ${_tq(_cBirds)} · ' : ''}'
-                          '${_cNoOfBox > 0 ? 'Boxes ${_tq(_cNoOfBox)} · ' : ''}'
-                          'Load ${_tq(_cLoad)} · Box ${_tq(_cBox)}',
-                          style: const TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w600),
+                    child: Column(children: [
+                      Row(children: [
+                        const Expanded(
+                          child: Text('Already entered (editable)',
+                              style: TextStyle(
+                                  fontSize: 12.5, fontWeight: FontWeight.w700)),
                         ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        tooltip: 'Clear the already entered values',
-                        icon: const Icon(Icons.delete_outline_rounded,
-                            size: 20, color: AppColors.danger),
-                        onPressed: () => setState(() {
-                          _cLoad = 0;
-                          _cBox = 0;
-                          _cBirds = 0;
-                          _cNoOfBox = 0;
-                        }),
-                      ),
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Clear the already entered values',
+                          icon: const Icon(Icons.delete_outline_rounded,
+                              size: 20, color: AppColors.danger),
+                          onPressed: () => setState(() {
+                            _cLoad = 0;
+                            _cBox = 0;
+                            _cBirds = 0;
+                            _cNoOfBox = 0;
+                            _cBirdsCtl.clear();
+                            _cNoOfBoxCtl.clear();
+                            _cLoadCtl.clear();
+                            _cBoxCtl.clear();
+                          }),
+                        ),
+                      ]),
+                      Row(children: [
+                        if (widget.birdsPerBox) ...[
+                          Expanded(
+                              child: _carryField(_cBirdsCtl, 'Birds',
+                                  (v) => _cBirds = v,
+                                  whole: true)),
+                          const SizedBox(width: 6),
+                        ],
+                        Expanded(
+                            child: _carryField(_cNoOfBoxCtl, 'Boxes',
+                                (v) => _cNoOfBox = v,
+                                whole: true)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: _carryField(
+                                _cLoadCtl, 'Load', (v) => _cLoad = v)),
+                        const SizedBox(width: 6),
+                        Expanded(
+                            child: _carryField(
+                                _cBoxCtl, 'Box wt', (v) => _cBox = v)),
+                      ]),
                     ]),
                   ),
                 Padding(
@@ -461,7 +597,8 @@ class _TareWeightsSheetState extends State<TareWeightsSheet> {
                       _totalBox,
                       _totalLoad,
                       _totalNoOfBox,
-                      widget.birdsPerBox ? _totalBirds : 0)),
+                      widget.birdsPerBox ? _totalBirds : 0,
+                      _weighingsJson())),
                   child: const Text('Apply'),
                 ),
               ),
