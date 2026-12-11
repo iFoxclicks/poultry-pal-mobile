@@ -46,8 +46,10 @@ class DriverCashService {
   }
 
   /// Admin / accountant: accept the driver's handover.
-  static Future<void> confirm(String employeeId, String date) async {
-    await ApiClient.patch(
+  /// Returns the amount the server put back into the Cash account.
+  static Future<double> confirm(String employeeId, String date) async {
+    final res = await ApiClient.patch(
         '/driver-cash', {'action': 'confirm', 'employeeId': employeeId, 'date': date});
+    return res is Map ? asDouble(res['returnedToAccount']) : 0;
   }
 }

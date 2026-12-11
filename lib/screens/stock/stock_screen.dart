@@ -3,6 +3,7 @@
 // ──────────────────────────────────────────────────────────────────
 
 import 'package:flutter/material.dart';
+import 'stock_movement_screen.dart';
 import 'package:provider/provider.dart';
 import '../../models/models.dart';
 import '../../services/data_services.dart';
@@ -205,7 +206,9 @@ class _StockScreenState extends State<StockScreen> {
     final isAdmin = user?.isAdmin ?? false;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Live Inventory')),
+      appBar: AppBar(title: const Text('Live Inventory'), actions: [
+        TextButton(onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StockMovementScreen())), child: const Text('Movement')),
+      ]),
       body: Column(
         children: [
           // Controls live outside the list so they stay put (and keep their

@@ -92,14 +92,33 @@ class WholesaleService {
         '/wholesale-entries?id=${Uri.encodeQueryComponent(id)}&mode=$mode');
   }
 
-  static Future<void> setMortality(
+  static Future<String?> setMortality(
       String mode, String billNo, double birds, double weightKg) async {
-    await ApiClient.patch('/wholesale-entries', {
+    final res = await ApiClient.patch('/wholesale-entries', {
       'action': 'mortality',
       'mode': mode,
       'billNo': billNo,
       'mortality': birds,
       'mortalityWeight': weightKg,
+    });
+    return res is Map ? res['stockWarning']?.toString() : null;
+  }
+
+  static Future<void> mergeBills(String mode, String a, String b) async {
+    await ApiClient.patch('/wholesale-entries', {
+      'action': 'merge',
+      'mode': mode,
+      'billNoA': a,
+      'billNoB': b,
+    });
+  }
+
+  static Future<void> saveCustomerRates(
+      String mode, List<Map<String, dynamic>> rates) async {
+    await ApiClient.patch('/wholesale-entries', {
+      'action': 'customerRates',
+      'mode': mode,
+      'rates': rates,
     });
   }
 

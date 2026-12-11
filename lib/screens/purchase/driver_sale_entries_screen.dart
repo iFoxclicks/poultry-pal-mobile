@@ -148,8 +148,9 @@ class _DriverSaleEntriesScreenState extends State<DriverSaleEntriesScreen> {
     ctrl.dispose();
     if (ok != true) return;
     try {
-      await DriverSaleService.markEntered(d.id, billNo: bill, accountId: accountId);
-      if (mounted) _toast('Receipt recorded');
+      final warning =
+          await DriverSaleService.markEntered(d.id, billNo: bill, accountId: accountId);
+      if (mounted) _toast(warning ?? 'Receipt recorded');
       _load();
     } catch (e) {
       if (mounted) _toast(_msg(e, 'Could not record receipt'));

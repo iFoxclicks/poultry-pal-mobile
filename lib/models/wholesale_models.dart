@@ -12,22 +12,40 @@ class WsCustomer {
   final String phone;
   final String weightType; // Live | Meat
   final double rateAdjustment;
+  final double rateAdjustmentBig;
+  final double rateAdjustmentSmall;
+  final String type;
 
   const WsCustomer({
+    this.type = '',
     required this.id,
     required this.name,
     this.phone = '',
     this.weightType = 'Live',
     this.rateAdjustment = 0,
+    this.rateAdjustmentBig = 0,
+    this.rateAdjustmentSmall = 0,
   });
 
   factory WsCustomer.fromJson(Map<String, dynamic> j) => WsCustomer(
+        type: asString(j['type']),
         id: asString(j['id']),
         name: asString(j['name']),
         phone: asString(j['phone']),
         weightType: asString(j['weightType']) == 'Meat' ? 'Meat' : 'Live',
         rateAdjustment: asDouble(j['rateAdjustment']),
+        rateAdjustmentBig: asDouble(j['rateAdjustmentBig']),
+        rateAdjustmentSmall: asDouble(j['rateAdjustmentSmall']),
       );
+
+  /// Rate +/- for stock of this size (Big / Small), else the "Both" value.
+  /// Same rule as the web wholesale page.
+  double adjustmentFor(String? size) {
+    final s = (size ?? '').trim().toLowerCase();
+    final specific =
+        s == 'big' ? rateAdjustmentBig : (s == 'small' ? rateAdjustmentSmall : 0.0);
+    return specific != 0 ? specific : rateAdjustment;
+  }
 }
 
 class WsStock {
@@ -64,6 +82,12 @@ class WsStock {
 
   String get label => size.isEmpty ? name : '$name ($size)';
   double get availableKg => kgQty ?? value;
+
+  /// Stock counted in birds / pieces: its kg is reduced by birds x its own average, so a sale's
+  /// live kg must not be compared with the stock kg (only the birds are checked).
+  bool get trackedInBirds => const [
+        'pcs', 'pieces', 'piece', 'bird', 'birds', 'no', 'nos', 'units', 'unit'
+      ].contains(unit.trim().toLowerCase());
 
   /// Same idea as the web "describeStock": what is left, in words.
   String get availability {
@@ -158,8 +182,18 @@ class WsPurchaseBill {
   final double birds;
   final double kg;
   final String stockItemId;
+  final String vendor;
+  final String date;
+  final bool entered;
+  final List<({String size, double birds, double kg})> sizes;
+  final List<({String name, String size, double paper, double kg})> rates;
   const WsPurchaseBill({
     required this.billNo,
+    this.vendor = '',
+    this.date = '',
+    this.entered = false,
+    this.sizes = const [],
+    this.rates = const [],
     this.birds = 0,
     this.kg = 0,
     this.stockItemId = '',
@@ -170,6 +204,26 @@ class WsPurchaseBill {
         birds: asDouble(j['birds']),
         kg: asDouble(j['kg']),
         stockItemId: asString(j['stockItemId']),
+        vendor: asString(j['vendor']),
+        date: asString(j['date']),
+        entered: j['entered'] == true,
+        rates: [
+          for (final r in (j['rates'] as List? ?? const []))
+            (
+              name: asString(r['name']),
+              size: asString(r['size']),
+              paper: asDouble(r['paper']),
+              kg: asDouble(r['kg']),
+            ),
+        ],
+        sizes: [
+          for (final z in (j['sizes'] as List? ?? const []))
+            (
+              size: asString(z['size']),
+              birds: asDouble(z['birds']),
+              kg: asDouble(z['kg']),
+            ),
+        ],
       );
 }
 

@@ -76,12 +76,15 @@ class DriverSaleService {
   /// Accountant / admin: the delivery was billed (optionally record the bill no).
   /// For a payment-only entry, pass [accountId] (cash / bank account that received the
   /// money): the server then creates the receipt voucher in Receipts & Payments.
-  static Future<void> markEntered(String id, {String billNo = '', String? accountId}) async {
-    await ApiClient.patch('/driver-sales', {
+  /// Returns the server's stock warning (mortality could not be fully taken
+  /// out of stock), or null.
+  static Future<String?> markEntered(String id, {String billNo = '', String? accountId}) async {
+    final res = await ApiClient.patch('/driver-sales', {
       'id': id,
       'action': 'enter',
       'billNo': billNo,
       if (accountId != null) 'accountId': accountId,
     });
+    return res is Map ? res['stockWarning']?.toString() : null;
   }
 }

@@ -1253,7 +1253,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     for (final it in d.items) {
       final st = _findStock(it.itemName, it.size);
       final rm = st == null ? 0.0 : _o.rateForStock(st.id, isoDate);
-      final rate = rm > 0 ? _r2(rm + adj) : 0.0;
+      final lineAdj = c != null ? c.adjustmentFor(st?.size) : adj;
+      final rate = rm > 0 ? _r2(rm + lineAdj) : 0.0;
       if (st != null && it.birds > 0 && it.kg > 0 && rate > 0) {
         _lines.add(WsTypeLine(
           stockItemId: st.id,
@@ -1272,6 +1273,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         // First row that still needs a type / rate opens in the entry fields.
         entryFilled = true;
         _stockId = st?.id ?? '';
+        _fillAdjust();
         _birds.text = it.birds > 0 ? _qty(it.birds) : '';
         _load.text = it.loadWeight > 0 ? _qty(it.loadWeight) : (it.kg > 0 ? _qty(it.kg) : '');
         _box.text = it.emptyWeight > 0 ? _qty(it.emptyWeight) : '';
@@ -1345,7 +1347,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     if (_isEdit) return;
     final bill = _billNo.text.trim();
     if (bill.isNotEmpty &&
-        (_o.purchaseBills.any((p) => p.billNo.trim() == bill) ||
+        (_billPurchases.isNotEmpty ||
             _siblings.isNotEmpty)) {
       return;
     }
@@ -1357,24 +1359,80 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     _origLoad.text = kg > 0 ? _qty(_r2(kg)) : '';
   }
 
+  /// A merged bill is typed / stored as "10375,10377".
+  List<String> get _billParts => _billNo.text
+      .split(',')
+      .map((t) => t.trim())
+      .where((t) => t.isNotEmpty)
+      .toList();
+
+  List<WsPurchaseBill> get _billPurchases => _o.purchaseBills
+      .where((p) => _billParts.contains(p.billNo.trim()))
+      .toList();
+
+  /// Tick one or more purchase bills that have no wholesale entry yet.
+  Future<void> _pickBills() async {
+    final pending = _o.purchaseBills.where((p) => !p.entered).toList();
+    final selected = _billParts.toSet();
+    final done = await showModalBottomSheet<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+              child: pending.isEmpty
+                  ? const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text('No pending purchase bills'))
+                  : ListView(shrinkWrap: true, children: [
+                      for (final p in pending)
+                        CheckboxListTile(
+                          value: selected.contains(p.billNo),
+                          title: Text('Bill ${p.billNo}'),
+                          subtitle: Text([
+                            '${p.vendor} · ${p.date}',
+                            '${_qty(p.birds)} birds · ${_qty(_r2(p.kg))} kg',
+                            for (final z in p.sizes)
+                              '${z.size}: ${_qty(z.birds)} birds · ${_qty(_r2(z.kg))} kg',
+                          ].join('\n')),
+                          onChanged: (v) => setSheet(() => v == true
+                              ? selected.add(p.billNo)
+                              : selected.remove(p.billNo)),
+                        ),
+                    ]),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Done'),
+            ),
+          ]),
+        ),
+      ),
+    );
+    if (done != true || !mounted) return;
+    setState(() {
+      _billNo.text = selected.join(',');
+      _origBirds.clear();
+      _origLoad.clear();
+      _autofillBill();
+    });
+  }
+
   /// Fill original birds / load from the purchase bill, else from earlier dispatches of this bill.
   void _autofillBill() {
     final bill = _billNo.text.trim();
     if (bill.isEmpty) return;
-    WsPurchaseBill? purchase;
-    for (final p in _o.purchaseBills) {
-      if (p.billNo.trim() == bill) {
-        purchase = p;
-        break;
+    final picked = _billPurchases;
+    if (picked.isNotEmpty) {
+      final birds = picked.fold<double>(0, (t, p) => t + p.birds);
+      final kg = picked.fold<double>(0, (t, p) => t + p.kg);
+      _origBirds.text = birds > 0 ? _qty(birds) : '';
+      _origLoad.text = kg > 0 ? _qty(_r2(kg)) : '';
+      final stockIds = picked.map((p) => p.stockItemId).toSet();
+      if (stockIds.length == 1 && stockIds.first.isNotEmpty && _stockId.isEmpty) {
+        _stockId = stockIds.first;
       }
-    }
-    if (purchase != null) {
-      _origBirds.text = purchase.birds > 0 ? _qty(purchase.birds) : '';
-      _origLoad.text = purchase.kg > 0 ? _qty(_r2(purchase.kg)) : '';
-      if (purchase.stockItemId.isNotEmpty && _stockId.isEmpty) {
-        _stockId = purchase.stockItemId;
-        _syncRate();
-      }
+      _syncRate();
       return;
     }
     final sib = _siblings;
@@ -1509,6 +1567,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       setState(() {
         _optOverride = res.options;
         if (newId.isNotEmpty) _stockId = newId;
+        _fillAdjust();
         _syncRate();
       });
       _snack('Stock "$created" ready');
@@ -1517,7 +1576,43 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     }
   }
 
+  /// Refill Rate +/- for the chosen customer and the selected type's size.
+  void _fillAdjust() {
+    final c = _o.customerByName(_customer);
+    if (c == null) return;
+    final a = c.adjustmentFor(_o.stockById(_stockId)?.size);
+    _adjust.text = a != 0 ? _qty(a) : '';
+  }
+
+  /// Paper Rate of the picked purchase bill(s) for the selected stock; 0 if unclear.
+  double get _paperRate {
+    var lines = _billPurchases.expand((p) => p.rates).toList();
+    final st = _o.stockById(_stockId);
+    if (st != null) {
+      String n(String s) => s.trim().toLowerCase();
+      final same = lines
+          .where((l) =>
+              n(l.name) == n(st.name) &&
+              (l.size.isEmpty || n(l.size) == n(st.size)))
+          .toList();
+      if (same.isNotEmpty) lines = same;
+    }
+    final distinct = lines.map((l) => l.paper).toSet();
+    if (distinct.length == 1) return distinct.first;
+    if (distinct.isEmpty || st == null) return 0;
+    final kg = lines.fold<double>(0, (t, l) => t + l.kg);
+    return kg > 0
+        ? _r2(lines.fold<double>(0, (t, l) => t + l.paper * l.kg) / kg)
+        : 0;
+  }
+
   void _syncRate() {
+    // The purchase's Paper Rate wins over the Rate Master.
+    final paper = _isEdit ? 0.0 : _paperRate;
+    if (paper > 0) {
+      _rate.text = _qty(paper);
+      return;
+    }
     final rm = _o.rateForStock(_stockId, _iso(_date));
     if (rm > 0) {
       _rate.text = _qty(_r2(rm + asDouble(_adjust.text)));
@@ -1534,7 +1629,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       }
       _customer = v;
       final c = _o.customerByName(v);
-      _adjust.text = (c != null && c.rateAdjustment != 0) ? _qty(c.rateAdjustment) : '';
+      _adjust.clear();
+      if (c != null) _fillAdjust();
       _syncRate();
     });
   }
@@ -1602,7 +1698,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     for (final entry in need.entries) {
       final st = _o.stockById(entry.key);
       if (st == null) continue;
-      if (entry.value[0] > st.availableKg) {
+      if (!st.trackedInBirds && entry.value[0] > st.availableKg) {
         return 'Not enough stock of ${st.name}! Available: ${_qty(st.availableKg)} kg';
       }
       if (st.birdQty != null && entry.value[1] > st.birdQty!) {
@@ -1717,8 +1813,10 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       final drv = widget.driverDraft;
       if (drv != null && !_isEdit) {
         try {
-          await DriverSaleService.markEntered(drv.id, billNo: _billNo.text.trim());
+          final warning =
+              await DriverSaleService.markEntered(drv.id, billNo: _billNo.text.trim());
           msg = '$msg · driver entry marked billed';
+          if (warning != null) msg = '$msg · $warning';
         } catch (_) {
           msg = 'Sale saved, but the driver entry could not be marked billed';
         }
@@ -1835,6 +1933,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         ],
         onChanged: (v) => setState(() {
           _stockId = v ?? '';
+          _fillAdjust();
           _syncRate();
           _originalsFromStock();
         }),
@@ -1977,8 +2076,16 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
                   },
                   child: TextField(
                     controller: _billNo,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Bill No'),
+                    decoration: InputDecoration(
+                      labelText: 'Bill No',
+                      suffixIcon: _isEdit
+                          ? null
+                          : IconButton(
+                              icon: const Icon(Icons.checklist),
+                              tooltip: 'Pick purchase bills',
+                              onPressed: _pickBills,
+                            ),
+                    ),
                   ),
                 ),
               ),

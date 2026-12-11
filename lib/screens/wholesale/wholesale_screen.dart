@@ -12,6 +12,7 @@ import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
 import '../purchase/driver_sale_entries_screen.dart';
+import 'customer_rates_screen.dart';
 import 'wholesale_forms.dart';
 
 String _money(double v) {
@@ -156,6 +157,15 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
         .toList();
   }
 
+  Future<void> _openRates() async {
+    final result = _result;
+    if (result == null) return;
+    final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => CustomerRatesScreen(
+            mode: _mode, customers: result.options.customers)));
+    if (saved == true && mounted) _load();
+  }
+
   Future<void> _openForm({WholesaleEntry? editing}) async {
     final res = _result;
     if (res == null) return;
@@ -201,6 +211,56 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     }
   }
 
+  /// The one size sold on a bill; empty when none or mixed.
+  String _billSize(_BillGroup g) {
+    final sizes = <String>{
+      for (final e in g.rows)
+        for (final li in (e.raw['lineItems'] as List? ?? const []))
+          (li['size'] ?? '').toString().trim().toUpperCase()
+    }..removeWhere((z) => z.isEmpty || z == 'STANDARD');
+    return sizes.length == 1 ? sizes.first : '';
+  }
+
+  /// Other bills with the same date and size (same rule as the web).
+  List<_BillGroup> _mergeCandidates(_BillGroup g) {
+    final size = _billSize(g);
+    if (g.billNo == '—' || size.isEmpty) return const [];
+    final parts = g.billNo.split(',').map((p) => p.trim()).toSet();
+    return _groupByBill(_result?.entries ?? const <WholesaleEntry>[])
+        .where((o) =>
+            o.billNo != '—' &&
+            o.billNo != g.billNo &&
+            !o.billNo.split(',').any((p) => parts.contains(p.trim())) &&
+            o.date == g.date &&
+            _billSize(o) == size)
+        .toList();
+  }
+
+  Future<void> _merge(String billNo, String target) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Merge bills?'),
+        content: Text(
+            'Bill $billNo and Bill $target will become one bill. Original birds, load and mortality are added together.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Merge')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await WholesaleService.mergeBills(_mode, target, billNo);
+      if (!mounted) return;
+      _load();
+    } catch (err) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(_errText(err, 'Could not merge bills'))));
+    }
+  }
+
   /// Mortality belongs to the whole bill (all customers on that Bill No), not one customer.
   Future<void> _mortality(String billNo, double curBirds, double curKg) async {
     final birds = TextEditingController(text: curBirds > 0 ? _qty(curBirds) : '');
@@ -230,11 +290,11 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     );
     if (ok != true) return;
     try {
-      await WholesaleService.setMortality(
+      final warning = await WholesaleService.setMortality(
           _mode, billNo, asDouble(birds.text), asDouble(kg.text));
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Mortality updated for Bill $billNo')));
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(warning ?? 'Mortality updated for Bill $billNo')));
       _load();
     } catch (err) {
       if (!mounted) return;
@@ -711,6 +771,12 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
                         ]),
                       ]),
                     ),
+                    for (final o in _mergeCandidates(g))
+                      TextButton.icon(
+                        icon: const Icon(Icons.merge_rounded, size: 16),
+                        label: Text('Merge with Bill ${o.billNo}'),
+                        onPressed: () => _merge(g.billNo, o.billNo),
+                      ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -889,6 +955,12 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
             ? 'Wholesale Sales'
             : (_isCashier ? 'Wholesale (Cashier)' : 'Wholesale Entry')),
         actions: [
+          if (!_isCashier)
+            IconButton(
+              icon: const Icon(Icons.price_change_outlined),
+              tooltip: 'Customer rates',
+              onPressed: _openRates,
+            ),
           if (_showDriverDeliveries)
             IconButton(
               tooltip: 'Driver deliveries',

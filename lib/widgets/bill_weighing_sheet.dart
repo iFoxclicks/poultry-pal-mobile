@@ -53,7 +53,43 @@ class _BillRow {
   final load = TextEditingController();
   final boxFocus = FocusNode();
   final loadFocus = FocusNode();
+  bool _disposed = false;
+
+  /// Set by the sheet so a blur-time change (3 decimals / cleared Box) redraws the totals.
+  VoidCallback? refresh;
+
+  _BillRow() {
+    loadFocus.addListener(_onLoadFocus);
+  }
+
+  // Same as the web weighing table: a Load is shown with 3 decimals (87 -> 87.000) once the cell is
+  // left, and leaving a row's Load empty removes the Box typed for it (unless focus just moved to
+  // that row's Box). Checked after the frame so the focus move has settled.
+  void _onLoadFocus() {
+    if (loadFocus.hasFocus) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_disposed || loadFocus.hasFocus) return;
+      final t = load.text.trim();
+      if (t.isEmpty) {
+        if (!boxFocus.hasFocus && box.text.isNotEmpty) {
+          box.clear();
+          refresh?.call();
+        }
+        return;
+      }
+      final v = double.tryParse(t);
+      if (v == null) return;
+      final f = v.toStringAsFixed(3);
+      if (f != load.text) {
+        load.text = f;
+        refresh?.call();
+      }
+    });
+  }
+
   void dispose() {
+    _disposed = true;
+    loadFocus.removeListener(_onLoadFocus);
     box.dispose();
     load.dispose();
     boxFocus.dispose();
@@ -279,6 +315,9 @@ class _BillWeighingSheetState extends State<BillWeighingSheet> {
   // One weighing per row: big touch targets, labelled fields, 44dp delete button.
   Widget _weighingTile(int i) {
     final r = _rows[i];
+    r.refresh ??= () {
+      if (mounted) setState(() {});
+    };
     final hasData = r.box.text.isNotEmpty || r.load.text.isNotEmpty;
     final canRemove = _rows.length > 1 || hasData;
     InputDecoration rowDec(String label, String hint) => _dec(label, hint: hint)

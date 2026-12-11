@@ -512,8 +512,10 @@ class ExpenditureService {
     String? vendor,
     String? notes,
     bool isWholesale = false,
+    bool fromDriverAdvance = false,
   }) async {
     final res = await ApiClient.post('/expenditure', {
+      if (fromDriverAdvance) 'fromDriverAdvance': true,
       'date': date,
       'head': head,
       'amount': amount,
@@ -548,8 +550,10 @@ class ExpenditureService {
     });
   }
 
-  static Future<void> delete(String id) async {
-    await ApiClient.delete('/expenditure/$id');
+  /// Returns true if the money went back to the account that paid it.
+  static Future<bool> delete(String id) async {
+    final res = await ApiClient.delete('/expenditure/$id');
+    return res is Map && res['refunded'] == true;
   }
 }
 

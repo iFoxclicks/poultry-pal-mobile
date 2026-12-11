@@ -8,6 +8,8 @@ import 'services/auth_provider.dart';
 import 'services/push_notification_service.dart';
 import 'screens/splash_screen.dart';
 import 'screens/drafts/drafts_screen.dart';
+import 'screens/auth/login_screen.dart';
+import 'services/api_client.dart';
 import 'services/draft_queue.dart';
 import 'widgets/draft_sync_banner.dart';
 
@@ -45,6 +47,23 @@ class _JegadeeshPoultryAppState extends State<JegadeeshPoultryApp> {
     super.initState();
     _draftLifecycle = DraftLifecycle(); // re-send drafts when the app comes back
     DraftQueue.delivered.addListener(_onDelivered);
+    ApiClient.onUnauthorized = _onSessionEnded;
+  }
+
+  void _onSessionEnded() {
+    final context = rootNavigatorKey.currentContext;
+    if (context == null) return;
+    final auth = context.read<AuthProvider>();
+    // Not signed in yet (startup / login), or already handled.
+    if (!auth.isLoggedIn) return;
+    auth.logout(); // clears the user immediately, so this runs only once
+    rootNavigatorKey.currentState?.pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (_) => false,
+    );
+    rootScaffoldMessengerKey.currentState?.showSnackBar(
+      const SnackBar(content: Text('Your session has ended. Please sign in again.')),
+    );
   }
 
   void _onDelivered() {

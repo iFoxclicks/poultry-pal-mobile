@@ -165,6 +165,8 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
           vendor: result['vendor'],
           notes: result['notes'],
           isWholesale: true,
+          // Paid from the cash already given to the driver: no account is charged.
+          fromDriverAdvance: result['fromDriverAdvance'] == true,
         );
         try {
           await DriverExpenseService.markAdded(x.id,
@@ -438,8 +440,10 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
     );
     if (ok != true || !mounted) return;
     try {
-      await ExpenditureService.delete(e.id);
-      _toast('Expense deleted successfully');
+      final refunded = await ExpenditureService.delete(e.id);
+      _toast(refunded
+          ? 'Expense deleted, amount returned to the account'
+          : 'Expense deleted successfully');
       await _load();
     } catch (err) {
       _toast('Delete failed: $err');
@@ -1552,7 +1556,8 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
     }
 
     Map<String, dynamic>? newAccount;
-    if (!_isEdit) {
+    final fromAdvance = !_isEdit && widget.driverExpense != null;
+    if (!_isEdit && !fromAdvance) {
       if (_addingAccount) {
         final accName = _newAccName.text.trim();
         if (accName.isEmpty) {
@@ -1600,11 +1605,12 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       'date': _dateIso,
       'head': head,
       'amount': amount,
-      'accountId': newAccount != null ? '' : (_accountId ?? ''),
+      'accountId': (newAccount != null || fromAdvance) ? '' : (_accountId ?? ''),
       'newAccount': newAccount,
       'vendor': vendor,
       'notes': _notes.text.trim(),
       'isWholesale': _isWholesale,
+      'fromDriverAdvance': fromAdvance,
     });
   }
 
@@ -1765,7 +1771,14 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
             ),
             const SizedBox(height: 12),
 
-            if (!_isEdit) ...[
+            if (!_isEdit && widget.driverExpense != null) ...[
+              _label('Account'),
+              Text(
+                'Paid from the cash already given to the driver. No account balance changes.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+            ] else if (!_isEdit) ...[
               _label('Account'),
               if (_addingAccount) ...[
                 TextField(

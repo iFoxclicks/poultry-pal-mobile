@@ -21,6 +21,10 @@ class ApiClient {
   // already handle.
   static const _storageTimeout = Duration(seconds: 4);
 
+  /// Called when the server rejects a saved token (expired, or the user was
+  /// switched off, deleted or given another role).
+  static void Function()? onUnauthorized;
+
   static Future<void> saveToken(String token) async {
     try {
       await platformWriteToken(_tokenKey, token).timeout(_storageTimeout);
@@ -118,6 +122,10 @@ class ApiClient {
     final decoded = res.body.isNotEmpty ? jsonDecode(res.body) : null;
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return decoded;
+    }
+    if (res.statusCode == 401 &&
+        (res.request?.headers.containsKey('Authorization') ?? false)) {
+      onUnauthorized?.call();
     }
     final message = (decoded is Map && decoded['error'] != null)
         ? decoded['error'].toString()

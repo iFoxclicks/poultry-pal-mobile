@@ -1,3 +1,4 @@
+import 'cash_bank_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
@@ -433,6 +434,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
       appBar: AppBar(
         title: const Text('Receipts & Payments'),
         actions: [
+          IconButton(icon: const Icon(Icons.account_balance_wallet_outlined), tooltip: 'Cash & Bank', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CashBankScreen()))),
           IconButton.filledTonal(
             icon: const Icon(Icons.receipt_long_outlined),
             tooltip: 'New Receipt',

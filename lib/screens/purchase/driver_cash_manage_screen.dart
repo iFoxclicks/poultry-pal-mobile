@@ -111,7 +111,10 @@ class _DriverCashManageScreenState extends State<DriverCashManageScreen> {
 
   Future<void> _confirm(DriverCashSummary s) async {
     try {
-      await DriverCashService.confirm(s.employeeId, s.date);
+      final returned = await DriverCashService.confirm(s.employeeId, s.date);
+      if (mounted && returned > 0) {
+        _toast('₹${returned.toStringAsFixed(2)} returned to the Cash account');
+      }
       await _load();
     } catch (e) {
       _toast(_err(e));
