@@ -330,8 +330,24 @@ class _History extends StatelessWidget {
           return withExcel(
             // Extra bottom padding so the Excel button never covers the last row.
             ListView(padding: const EdgeInsets.fromLTRB(16, 16, 16, 88), children: children),
-            () => exportExcel('${account['name']} Transactions', const ['Date','Description','Money In','Money Out','Balance'],
-                [for (final r in rows) [r['date'], r['desc'], r['credit'] ?? 0, r['debit'] ?? 0, r['balance']]], totals: const {2, 3}),
+            () {
+              String iso(Object? v) {
+                final s = '${v ?? ''}';
+                return s.length > 10 ? s.substring(0, 10) : s;
+              }
+
+              String dmy(String s) => s.split('-').reversed.join('-');
+              final dates = [for (final r in rows) iso((r as Map)['date'])]..sort();
+              return exportExcel(
+                '${account['name']}',
+                const ['Date', 'Description', 'Money In', 'Money Out', 'Balance'],
+                [for (final r in rows) [dmy(iso(r['date'])), r['desc'], r['credit'] ?? 0, r['debit'] ?? 0, r['balance']]],
+                totals: const {2, 3},
+                subtitle: 'From: ${dmy(dates.first)}  |  To: ${dmy(dates.last)}  |  ${rows.length} entries',
+                from: dates.first,
+                to: dates.last,
+              );
+            },
           );
         },
       ),

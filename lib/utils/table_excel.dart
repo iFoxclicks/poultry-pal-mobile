@@ -5,9 +5,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 
+String _dmy(String s) => s.replaceAllMapped(
+    RegExp(r'(\d{4})-(\d{2})-(\d{2})'), (m) => '${m[3]}-${m[2]}-${m[1]}');
+
 /// Same look as the website export: title bar, subtitle, grey header, zebra rows, TOTAL row.
 Future<void> exportExcel(String title, List<String> headers, List<List<Object?>> rows,
-    {Set<int> totals = const {}}) async {
+    {Set<int> totals = const {}, String? subtitle, String? from, String? to}) async {
   final book = xl.Excel.createExcel();
   final name = title.replaceAll(RegExp(r'[:\\/?*\[\]]'), ' ');
   final sheetName = name.length > 31 ? name.substring(0, 31) : name;
@@ -40,10 +43,10 @@ Future<void> exportExcel(String title, List<String> headers, List<List<Object?>>
   void merge() => sheet.merge(xl.CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: r - 1),
       xl.CellIndex.indexByColumnRow(columnIndex: headers.length - 1, rowIndex: r - 1));
 
-  final today = DateTime.now().toString().substring(0, 10);
+  final today = _dmy(DateTime.now().toString().substring(0, 10));
   row([title], '#374151', '#FFFFFF', 14, bold: true);
   merge();
-  row(['Exported on $today'], '#F3F4F6', '#4B5563', 10, italic: true);
+  row([[if (subtitle != null) subtitle, 'Exported on $today'].join('  |  ')], '#F3F4F6', '#4B5563', 10, italic: true);
   merge();
   row(headers, '#E5E7EB', '#111827', 11, bold: true);
   for (var i = 0; i < rows.length; i++) {
@@ -61,7 +64,16 @@ Future<void> exportExcel(String title, List<String> headers, List<List<Object?>>
     sheet.setColumnWidth(c, c == 1 ? 40 : 18);
   }
 
-  final file = '$name $today.xlsx';
+  // Same naming rule as the website: dd-mm-yyyy dates and the export day.
+  final f = from == null ? '' : _dmy(from), t = to == null ? '' : _dmy(to);
+  final period = f.isNotEmpty && t.isNotEmpty
+      ? (f == t ? ' $f' : ' $f to $t')
+      : f.isNotEmpty
+          ? ' from $f'
+          : t.isNotEmpty
+              ? ' up to $t'
+              : '';
+  final file = '${_dmy(name)}$period (exported $today).xlsx';
   if (kIsWeb) {
     book.save(fileName: file); // browser download
     return;
@@ -87,11 +99,21 @@ Widget withExcel(Widget child, Future<void> Function() onExport) => Stack(childr
       Positioned(
         right: 16,
         bottom: 16,
-        child: FloatingActionButton.extended(
-          heroTag: null,
-          onPressed: onExport,
-          icon: const Icon(Icons.download),
-          label: const Text('Excel'),
+        child: Builder(
+          builder: (context) => FloatingActionButton.extended(
+            heroTag: null,
+            onPressed: () async {
+              final messenger = ScaffoldMessenger.of(context);
+              try {
+                await onExport();
+              } catch (_) {
+                messenger.showSnackBar(const SnackBar(
+                    content: Text('Could not save the Excel file. Try again.')));
+              }
+            },
+            icon: const Icon(Icons.download),
+            label: const Text('Excel'),
+          ),
         ),
       ),
     ]);

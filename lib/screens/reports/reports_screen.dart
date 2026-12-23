@@ -8,6 +8,7 @@ import '../../services/invoice_service.dart';
 import '../../services/auth_provider.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
+import '../../utils/table_excel.dart';
 import '../../widgets/common.dart';
 
 enum _Scope { all, retail, wholesale }
@@ -268,6 +269,44 @@ class _ReportsScreenState extends State<ReportsScreen> {
     });
   }
 
+  // ── Export ──────────────────────────────────────────────────────
+
+  /// Exports what is on screen: same scope, search and filters.
+  Future<void> _export() async {
+    final range = _range;
+    String? iso(DateTime? d) => d == null ? null : DateFormat('yyyy-MM-dd').format(d);
+    final entries = _entries;
+    try {
+      await exportExcel(
+        _scope == _Scope.retail
+            ? 'Retail sales bills'
+            : _scope == _Scope.wholesale
+                ? 'Wholesale sales'
+                : 'Sales',
+        const ['Bill No', 'Customer', 'Date', 'Type', 'Cashier', 'Phone', 'Total Kg', 'Amount', 'Payment'],
+        [
+          for (final e in entries)
+            if (e.retail case final s?)
+              [s.billNo, s.customer, _fmtDate(s.date), 'Retail', s.cashier, s.phone ?? '', s.totalKg, s.amount, s.paymentMethod]
+            else
+              [e.wholesale!.invoice, e.wholesale!.party, _fmtDate(e.wholesale!.date), 'Wholesale', '', '', '', e.amount, e.wholesale!.status]
+        ],
+        totals: const {7},
+        subtitle: '$_dateLabel  |  ${entries.length} bills',
+        from: iso(range.from),
+        to: iso(range.to),
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Excel file saved')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Could not save the Excel file. Try again.')));
+      }
+    }
+  }
+
   // ── UI ──────────────────────────────────────────────────────────
 
   @override
@@ -275,7 +314,13 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final showScopeToggle = _isAdmin;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Sales Reports')),
+      appBar: AppBar(title: const Text('Sales Reports'), actions: [
+        IconButton(
+          tooltip: 'Export to Excel',
+          icon: const Icon(Icons.file_download_outlined),
+          onPressed: _entries.isEmpty ? null : _export,
+        ),
+      ]),
       body: Column(
         children: [
           Padding(
@@ -381,9 +426,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
             ),
           ),
         if (entries.isNotEmpty)
-          ResultSummary(
-            '${entries.length} ${entries.length == 1 ? 'entry' : 'entries'}  ·  ₹${CountUpText.format(total)}',
-          )
+          _TotalsCard(entries: entries, total: total)
         else
           const SizedBox(height: 8),
         if (entries.isEmpty)
@@ -415,6 +458,63 @@ String _subtitle(String ref, String date) {
   if (ref.isEmpty) return formatted;
   if (formatted.isEmpty) return ref;
   return '$ref · $formatted';
+}
+
+/// Total of the listed sales, with the retail money split by how it was paid.
+class _TotalsCard extends StatelessWidget {
+  final List<_Entry> entries;
+  final double total;
+  const _TotalsCard({required this.entries, required this.total});
+
+  @override
+  Widget build(BuildContext context) {
+    // Same split rule as the website; mixed bills read "Cash ₹x + UPI ₹y".
+    final paid = <String, double>{'Cash': 0, 'UPI': 0, 'Card': 0, 'Bank': 0};
+    void add(String k, double v) => paid[k] = paid[k]! + v;
+    for (final s in entries.map((e) => e.retail).whereType<RetailSale>()) {
+      final m = s.paymentMethod.toLowerCase();
+      if (m.contains('+')) {
+        for (final k in ['Cash', 'UPI']) {
+          final hit = RegExp('${k.toLowerCase()}\\s*₹\\s*([\\d.]+)').firstMatch(m);
+          add(k, double.tryParse(hit?.group(1) ?? '') ?? 0);
+        }
+      } else {
+        add(m.startsWith('bank') ? 'Bank' : m == 'upi' ? 'UPI' : m == 'card' ? 'Card' : 'Cash', s.amount);
+      }
+    }
+
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.primary,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${entries.length} ${entries.length == 1 ? 'bill' : 'bills'}',
+            style: const TextStyle(color: Colors.white70, fontSize: 12.5)),
+        Text('₹${CountUpText.format(total)}',
+            style: const TextStyle(color: Colors.white, fontSize: 28, fontWeight: FontWeight.w800)),
+        if (paid.values.any((v) => v > 0)) ...[
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final p in paid.entries)
+              if (p.value > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                  ),
+                  child: Text('${p.key}  ₹${CountUpText.format(p.value)}',
+                      style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                ),
+          ]),
+        ],
+      ]),
+    );
+  }
 }
 
 class _RetailRow extends StatelessWidget {

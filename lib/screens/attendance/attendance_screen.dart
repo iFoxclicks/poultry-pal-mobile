@@ -748,6 +748,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
     );
     if (updated == null || !mounted) return;
     await updated.save();
+    if (!mounted) return;
     setState(() => _shift = updated);
   }
 

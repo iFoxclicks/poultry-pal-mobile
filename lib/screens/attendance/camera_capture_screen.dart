@@ -29,6 +29,7 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen> with WidgetsB
   CameraController? _controller;
   String? _error;
   bool _taking = false;
+  bool _starting = false;
 
   @override
   void initState() {
@@ -38,6 +39,10 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen> with WidgetsB
   }
 
   Future<void> _init() async {
+    // The permission popup also pauses and resumes the app; open only once.
+    if (_starting) return;
+    _starting = true;
+    if (_error != null) setState(() => _error = null);
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
@@ -69,17 +74,21 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen> with WidgetsB
       });
     } catch (_) {
       if (mounted) setState(() => _error = 'Could not open the camera.');
+    } finally {
+      _starting = false;
     }
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    final c = _controller;
-    if (c == null || !c.value.isInitialized) return;
     if (state == AppLifecycleState.inactive) {
+      final c = _controller;
+      if (c == null) return;
+      // Drop it from the screen first, so the preview never uses a closed camera.
+      setState(() => _controller = null);
       c.dispose();
-      _controller = null;
-    } else if (state == AppLifecycleState.resumed) {
+    } else if (state == AppLifecycleState.resumed && _controller == null) {
+      // The camera was closed when the app was left, so open it again.
       _init();
     }
   }

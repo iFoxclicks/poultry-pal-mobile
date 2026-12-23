@@ -250,10 +250,10 @@ class ExpenditureExportService {
     final bytes = excel.save();
     if (bytes == null) throw Exception('Could not build the Excel file');
 
-    final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
+    final stamp = DateFormat('dd-MM-yyyy').format(DateTime.now());
     return saveWorkbook(
       bytes,
-      'expenditure-$stamp.xlsx',
+      'Expenditure (exported $stamp).xlsx',
       share: share,
       shareOrigin: shareOrigin,
     );

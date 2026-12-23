@@ -35,8 +35,24 @@ class StockMovementScreen extends StatelessWidget {
               );
             },
           ),
-            () => exportExcel('Stock Movement', const ['Date','Party','Type','Item','Bill No','Birds','Kg'],
-                [for (final r in rows) [r['date'], r['party'], r['type'], r['item'], r['ref'], r['birds'], r['kg']]], totals: const <int>{}),
+            () {
+              String iso(Object? v) {
+                final s = '${v ?? ''}';
+                return s.length > 10 ? s.substring(0, 10) : s;
+              }
+
+              String dmy(String s) => s.split('-').reversed.join('-');
+              final dates = [for (final r in rows) iso((r as Map)['date'])]
+                ..removeWhere((d) => d.isEmpty)
+                ..sort();
+              return exportExcel(
+                'Stock movement',
+                const ['Date', 'Party', 'Type', 'Item', 'Bill No', 'Birds', 'Kg'],
+                [for (final r in rows) [dmy(iso(r['date'])), r['party'], r['type'], r['item'], r['ref'], r['birds'], r['kg']]],
+                from: dates.isEmpty ? null : dates.first,
+                to: dates.isEmpty ? null : dates.last,
+              );
+            },
           );
         },
       ),

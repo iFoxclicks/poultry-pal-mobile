@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../utils/table_excel.dart';
 import '../../models/purchase_models.dart';
 import '../../services/purchase_entry_service.dart';
 import '../../theme.dart';
@@ -46,6 +47,44 @@ class _CuttingRatesScreenState extends State<CuttingRatesScreen> {
   double _saved(_Row r) => asDouble(r.line.extra['cuttingRate']);
   String _num(double v) =>
       v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2);
+
+  /// Once a cutting rate replaces `rate`, the paper rate lives in rateMasterRate.
+  double _paper(_Row r) {
+    final master = asDouble(r.line.extra['rateMasterRate']);
+    if (master > 0) return master;
+    return _saved(r) > 0 ? 0 : asDouble(r.line.rate);
+  }
+
+  /// Exports what is on screen: same filter, search and typed rates.
+  Future<void> _export(List<_Row> rows) async {
+    try {
+      await exportExcel('Cutting rates', const [
+        'Supplier', 'Date', 'Bill No', 'Item', 'Size', 'Paper Rate', 'Cutting Rate'
+      ], [
+        for (final r in rows)
+          [
+            r.bill.party,
+            r.bill.dateTo.split('-').reversed.join('-'),
+            r.bill.ref,
+            r.line.itemName,
+            r.line.size,
+            _paper(r) > 0 ? _paper(r) : '—',
+            asDouble(_drafts[_key(r)] ?? _saved(r)) > 0
+                ? asDouble(_drafts[_key(r)] ?? _saved(r))
+                : 'Not entered',
+          ]
+      ]);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Excel file saved')));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Could not save the Excel file. Try again.')));
+      }
+    }
+  }
 
   List<_Row> get _rows => [
         for (final b in _bills)
@@ -121,7 +160,15 @@ class _CuttingRatesScreenState extends State<CuttingRatesScreen> {
         if (!didPop && !_saving) _confirmLeave();
       },
       child: Scaffold(
-        appBar: AppBar(title: const Text('Cutting Rates')),
+        appBar: AppBar(title: const Text('Cutting Rates'), actions: [
+          IconButton(
+            tooltip: 'Export to Excel',
+            icon: const Icon(Icons.file_download_outlined),
+            onPressed: names.isEmpty
+                ? null
+                : () => _export([for (final n in names) ...groups[n]!]),
+          ),
+        ]),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : ListView(
@@ -171,7 +218,7 @@ class _CuttingRatesScreenState extends State<CuttingRatesScreen> {
   }
 
   Widget _line(_Row r) {
-    final paper = asDouble(r.line.extra['rateMasterRate'] ?? r.line.rate);
+    final paper = _paper(r);
     final saved = _saved(r);
     return Padding(
       key: ValueKey(_key(r)),
@@ -181,7 +228,7 @@ class _CuttingRatesScreenState extends State<CuttingRatesScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('${r.line.itemName} ${r.line.size}'.trim(),
                 style: const TextStyle(fontWeight: FontWeight.w600)),
-            Text('${r.bill.dateTo} · Bill ${r.bill.ref} · ${_num(r.line.kg)} kg · Paper ₹${_num(paper)}',
+            Text('${r.bill.dateTo} · Bill ${r.bill.ref} · ${_num(r.line.kg)} kg · Paper ${paper > 0 ? '₹${_num(paper)}' : '—'}',
                 style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
           ]),
         ),

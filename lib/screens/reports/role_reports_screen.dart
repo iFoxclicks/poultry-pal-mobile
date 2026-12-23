@@ -676,41 +676,68 @@ class _RoleReportsScreenState extends State<RoleReportsScreen> {
   }
 
   Widget _cashPanel(DailyReport d) {
-    return _panel(
-      'Cash & bank · $_periodLabel',
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _flowRow('', 'Opening cash', d.openingCash),
-          _flowRow('+', 'Cash received', d.cashReceipts),
-          _flowRow('−', 'Cash paid out', d.cashPayments),
-          const Divider(height: 4),
-          _flowRow('=', 'Closing cash', d.closingCash, strong: true),
-          const SizedBox(height: 4),
-          _barRowPlain(
-            'Bank balance',
-            _money0.format(d.bankBalance),
-            'In ${_money0.format(d.bankReceipts)} · Out ${_money0.format(d.bankPayments)}',
-          ),
-        ],
-      ),
-    );
+    return Column(children: [
+      _ledger('Cash in hand · $_periodLabel', Icons.account_balance_wallet_rounded,
+          AppColors.primary, 'Opening cash', d.openingCash, d.cashReceipts, d.cashPayments,
+          'Closing cash', d.closingCash),
+      _ledger('Bank · $_periodLabel', Icons.account_balance_rounded, AppColors.indigo,
+          'Opening balance', d.bankBalance - d.bankReceipts + d.bankPayments,
+          d.bankReceipts, d.bankPayments, 'Closing balance', d.bankBalance),
+    ]);
   }
 
-  Widget _barRowPlain(String label, String value, String sub) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5)),
-            ),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
-          ],
+  /// Same Particulars / Amount table as the website, with the closing figure as the footer.
+  Widget _ledger(String title, IconData icon, Color accent, String openLabel, double opening,
+      double received, double paid, String closeLabel, double closing) {
+    Widget line(String label, double v,
+        {Color? color, bool footer = false}) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: footer ? accent.withValues(alpha: 0.09) : null,
+          border: const Border(top: BorderSide(color: Color(0xFFE5E7EB))),
         ),
-        Text(sub, style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
-      ],
+        child: Row(children: [
+          Expanded(
+            child: Text(label,
+                style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: footer ? FontWeight.w800 : FontWeight.w500)),
+          ),
+          Text('${v < 0 ? '-' : ''}${_money2.format(v.abs())}',
+              style: TextStyle(
+                  fontSize: footer ? 18 : 14,
+                  fontWeight: footer ? FontWeight.w800 : FontWeight.w600,
+                  color: v < 0 ? AppColors.danger : color,
+                  fontFeatures: const [FontFeature.tabularFigures()])),
+        ]),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE5E7EB)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            Icon(icon, size: 20, color: accent),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(title,
+                    style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 14.5))),
+          ]),
+        ),
+        line(openLabel, opening),
+        line('Received', received, color: AppColors.primary),
+        line('Paid', paid, color: AppColors.danger),
+        line(closeLabel, closing, footer: true),
+      ]),
     );
   }
 
