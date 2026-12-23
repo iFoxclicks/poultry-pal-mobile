@@ -65,6 +65,8 @@ class PurchaseEntry {
   final String id;
   final String channel;
   final String date;
+  final String dateFrom; // wholesale From / To Date ('date' when not saved)
+  final String dateTo;
   final String party;
   final String ref;
   final double totalKg;
@@ -108,6 +110,8 @@ class PurchaseEntry {
     required this.id,
     required this.channel,
     required this.date,
+    this.dateFrom = '',
+    this.dateTo = '',
     required this.party,
     required this.ref,
     required this.totalKg,
@@ -175,6 +179,8 @@ class PurchaseEntry {
       id: asString(j['id']),
       channel: channel,
       date: asString(j['date']),
+      dateFrom: asString(j['dateFrom'] ?? j['date']),
+      dateTo: asString(j['dateTo'] ?? j['date']),
       party: asString(j['party']),
       ref: asString(j['ref']),
       totalKg: asDouble(j['totalKg']),

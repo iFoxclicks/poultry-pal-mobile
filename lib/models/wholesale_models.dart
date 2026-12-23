@@ -205,7 +205,8 @@ class WsPurchaseBill {
         kg: asDouble(j['kg']),
         stockItemId: asString(j['stockItemId']),
         vendor: asString(j['vendor']),
-        date: asString(j['date']),
+        // The web lists a bill under its To Date.
+        date: asString(j['dateTo'] ?? j['date']),
         entered: j['entered'] == true,
         rates: [
           for (final r in (j['rates'] as List? ?? const []))

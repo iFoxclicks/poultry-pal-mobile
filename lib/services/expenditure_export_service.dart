@@ -146,6 +146,7 @@ class ExpenditureExportService {
   static Future<bool> exportAndShare(
     List<Expenditure> list, {
     required String filterSummary,
+    required String Function(Expenditure) accountNameOf,
     bool share = false,
     Rect? shareOrigin,
   }) async {
@@ -165,12 +166,12 @@ class ExpenditureExportService {
       excel['Expenses'],
       title: 'Expenditure Report',
       subtitle: '$subtitle  •  ${list.length} entr${list.length == 1 ? 'y' : 'ies'}',
-      headers: const ['Date', 'Head', 'Vendor', 'Bill No', 'Amount (₹)', 'Mode', 'Type', 'Notes'],
-      widths: const [14, 22, 22, 16, 16, 12, 12, 32],
+      headers: const ['Date', 'Head', 'Vendor', 'Bill No', 'Amount (₹)', 'Mode', 'Account', 'Type', 'Notes'],
+      widths: const [14, 22, 22, 16, 16, 12, 22, 12, 32],
       aligns: const [
         HorizontalAlign.Left, HorizontalAlign.Left, HorizontalAlign.Left,
         HorizontalAlign.Left, HorizontalAlign.Right, HorizontalAlign.Left,
-        HorizontalAlign.Center, HorizontalAlign.Left,
+        HorizontalAlign.Left, HorizontalAlign.Center, HorizontalAlign.Left,
       ],
       moneyCols: const {4},
       rows: [
@@ -182,11 +183,12 @@ class ExpenditureExportService {
             e.billNo.isEmpty ? '—' : e.billNo,
             _r2(e.amount),
             e.mode,
+            accountNameOf(e).isEmpty ? '—' : accountNameOf(e),
             e.isWholesale ? 'Wholesale' : 'Retail',
             e.notes,
           ],
       ],
-      totals: ['TOTAL', '', '', '', _r2(total), '', '', ''],
+      totals: ['TOTAL', '', '', '', _r2(total), '', '', '', ''],
     );
 
     // ── Sheet 2: By Head ──
@@ -249,7 +251,21 @@ class ExpenditureExportService {
     if (bytes == null) throw Exception('Could not build the Excel file');
 
     final stamp = DateFormat('yyyy-MM-dd_HHmm').format(DateTime.now());
-    final name = 'expenditure-$stamp.xlsx';
+    return saveWorkbook(
+      bytes,
+      'expenditure-$stamp.xlsx',
+      share: share,
+      shareOrigin: shareOrigin,
+    );
+  }
+
+  /// Saves an .xlsx to Downloads (or opens the share sheet when [share]).
+  static Future<bool> saveWorkbook(
+    List<int> bytes,
+    String name, {
+    bool share = false,
+    Rect? shareOrigin,
+  }) async {
     const mime =
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 

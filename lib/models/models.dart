@@ -575,7 +575,8 @@ class PurchaseSummary {
         dueDate: asStringOrNull(json['dueDate']),
         amount: asDouble(json['amount']),
         paid: asDouble(json['paid']),
-        outstanding: asDouble(json['outstanding']),
+        // Retail purchase bills keep their pending amount in `balance`.
+        outstanding: asDouble(json['outstanding'] ?? json['balance']),
       );
 }
 
@@ -592,6 +593,9 @@ class Expenditure {
   final String vendor;
   final String billNo;
   final bool isWholesale;
+  final String accountId; // '' = not charged to an account (older / driver advance)
+  final String accountName; // name saved on the row
+  final bool fromDriverAdvance;
 
   Expenditure({
     required this.id,
@@ -603,6 +607,9 @@ class Expenditure {
     this.vendor = '',
     this.billNo = '',
     this.isWholesale = false,
+    this.accountId = '',
+    this.accountName = '',
+    this.fromDriverAdvance = false,
   });
 
   factory Expenditure.fromJson(Map<String, dynamic> json) => Expenditure(
@@ -615,6 +622,9 @@ class Expenditure {
         vendor: asString(json['vendor']),
         billNo: asString(json['billNo']),
         isWholesale: asBool(json['isWholesaleExpense']),
+        accountId: asString(json['accountId']),
+        accountName: asString(json['accountName']),
+        fromDriverAdvance: asBool(json['fromDriverAdvance']),
       );
 
   String get dayKey => date.length >= 10 ? date.substring(0, 10) : date;

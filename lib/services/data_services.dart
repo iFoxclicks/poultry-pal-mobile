@@ -47,37 +47,9 @@ class SalesService {
     return res['id'];
   }
 
+  /// Marks a sale bill fully paid without posting any money (web "Settle").
   static Future<void> settleWholesaleSale(String id) async {
-    await ApiClient.patch('/sales/wholesale', {'id': id});
-  }
-
-  // ✅ NEW — Applies a receipt amount to an open wholesale sale and
-  // recomputes paid/outstanding/status so it drops off Pending Receipts.
-  static Future<void> applyAmountToSale(String id, double amount) async {
-    final sales = await getWholesaleSales();
-    WholesaleSaleSummary? sale;
-    for (final s in sales) {
-      if (s.id == id) {
-        sale = s;
-        break;
-      }
-    }
-    if (sale == null) throw Exception('Sale not found');
-
-    final total = sale.amount;
-    final currentPaid = (total - sale.outstanding).clamp(0.0, total);
-    final newPaid = (currentPaid + amount).clamp(0.0, total);
-    final newOutstanding = (total - newPaid).clamp(0.0, total);
-    final status = newPaid >= total - 0.01
-        ? 'Paid'
-        : (newPaid > 0.01 ? 'Partial' : 'Credit');
-
-    await ApiClient.patch('/sales/wholesale', {
-      'id': id,
-      'paid': newPaid,
-      'outstanding': newOutstanding,
-      'status': status,
-    });
+    await ApiClient.patch('/vouchers', {'action': 'settle', 'kind': 'sale', 'billId': id});
   }
 
   static Future<List<WholesaleSaleSummary>> getWholesaleSales() async {
@@ -342,38 +314,9 @@ class PurchaseService {
         .toList();
   }
 
-  // ✅ NEW — Marks a supplier bill fully paid without creating a voucher.
+  /// Marks a supplier bill fully paid without posting any money (web "Settle").
   static Future<void> settlePurchase(String id) async {
-    await ApiClient.patch('/purchases', {'id': id});
-  }
-
-  // ✅ NEW — Applies a payment amount to an open supplier bill and
-  // recomputes paid/outstanding/status so it drops off Pending Payments.
-  static Future<void> applyAmountToPurchase(String id, double amount) async {
-    final purchases = await getPurchases();
-    PurchaseSummary? purchase;
-    for (final p in purchases) {
-      if (p.id == id) {
-        purchase = p;
-        break;
-      }
-    }
-    if (purchase == null) throw Exception('Purchase not found');
-
-    final total = purchase.amount;
-    final currentPaid = purchase.paid.clamp(0.0, total);
-    final newPaid = (currentPaid + amount).clamp(0.0, total);
-    final newOutstanding = (total - newPaid).clamp(0.0, total);
-    final status = newPaid >= total - 0.01
-        ? 'Paid'
-        : (newPaid > 0.01 ? 'Partial' : 'Credit');
-
-    await ApiClient.patch('/purchases', {
-      'id': id,
-      'paid': newPaid,
-      'outstanding': newOutstanding,
-      'status': status,
-    });
+    await ApiClient.patch('/vouchers', {'action': 'settle', 'kind': 'rp', 'billId': id});
   }
 }
 
@@ -392,8 +335,8 @@ class VoucherService {
         .toList();
   }
 
-  /// Returns true when there was no internet and the voucher was kept as a draft.
-  static Future<bool> createVoucher({
+  /// Returns the new voucher's id, or null when there was no internet and it was kept as a draft.
+  static Future<String?> createVoucher({
     required String type,
     required String date,
     required String party,
@@ -420,7 +363,23 @@ class VoucherService {
         if (narration != null) 'narration': narration,
       },
     );
-    return r.queued;
+    return r.queued ? null : r.data['id'].toString();
+  }
+
+  /// Puts a saved voucher on a bill. Returns the amount the server applied.
+  static Future<double> applyToBill({
+    required String voucherId,
+    required String kind, // 'sale' | 'rp'
+    required String billId,
+  }) async {
+    final res = await ApiClient.patch('/vouchers',
+        {'action': 'apply', 'voucherId': voucherId, 'kind': kind, 'billId': billId});
+    return (res['applied'] as num?)?.toDouble() ?? 0;
+  }
+
+  /// Reverses the money and keeps the record as cancelled.
+  static Future<void> cancelVoucher(String id) async {
+    await ApiClient.delete('/vouchers/$id?mode=cancel');
   }
 
   static Future<void> updateVoucher({
@@ -513,9 +472,11 @@ class ExpenditureService {
     String? notes,
     bool isWholesale = false,
     bool fromDriverAdvance = false,
+    String driverExpenseId = '',
   }) async {
     final res = await ApiClient.post('/expenditure', {
       if (fromDriverAdvance) 'fromDriverAdvance': true,
+      if (driverExpenseId.isNotEmpty) 'driverExpenseId': driverExpenseId,
       'date': date,
       'head': head,
       'amount': amount,
@@ -539,8 +500,10 @@ class ExpenditureService {
     String? vendor,
     String? notes,
     bool? isWholesale,
+    String accountId = '',
   }) async {
     await ApiClient.patch('/expenditure/$id', {
+      if (accountId.isNotEmpty) 'accountId': accountId,
       'date': date,
       'head': head,
       'amount': amount,

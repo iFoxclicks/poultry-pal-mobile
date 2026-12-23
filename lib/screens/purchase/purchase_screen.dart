@@ -1,3 +1,4 @@
+import 'cutting_rates_screen.dart';
 import 'package:flutter/material.dart';
 import '../../models/driver_expense_models.dart';
 import '../../models/driver_purchase_models.dart';
@@ -608,6 +609,16 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             ? 'Purchases'
             : (_isWholesale ? 'Wholesale Purchases' : 'Retail Purchases')),
         actions: [
+          if (_isWholesale)
+            IconButton(
+              tooltip: 'Cutting rates',
+              icon: const Icon(Icons.content_cut_rounded),
+              onPressed: () async {
+                await Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const CuttingRatesScreen()));
+                if (mounted) _load();
+              },
+            ),
           if (_showDriverEntries)
             IconButton(
               tooltip: 'Driver entries',
@@ -1695,6 +1706,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
   bool get _isEdit => _e != null;
 
   late String _dateIso;
+  String _toIso = ''; // wholesale To Date
   String _party = '';
   final _ref = TextEditingController();
   final _paid = TextEditingController();
@@ -1793,6 +1805,14 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     _dateIso = (e != null && parseAppDate(e.date) != null)
         ? _isoFromDate(parseAppDate(e.date)!)
         : _isoFromDate(DateTime.now());
+    // Web rule: a new bill's To Date is the day after its From Date.
+    _toIso = _nextDay(_dateIso);
+    if (_ws && _e != null) {
+      final from = parseAppDate(_e!.dateFrom);
+      final to = parseAppDate(_e!.dateTo);
+      if (from != null) _dateIso = _isoFromDate(from);
+      _toIso = to != null ? _isoFromDate(to) : _dateIso;
+    }
     if (e != null) {
       _party = e.party;
       _ref.text = e.ref;
@@ -1927,6 +1947,12 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       bucket = combined;
     }
 
+    if (_ws) {
+      for (final r in bucket) {
+        if (r.date.startsWith(_toIso)) return r.rate;
+      }
+      return null;
+    }
     for (final r in bucket) {
       if (r.date.compareTo(_dateIso) <= 0) return r.rate;
     }
@@ -2126,7 +2152,44 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       lastDate: DateTime.now(),
       locale: const Locale('en', 'GB'),
     );
-    if (picked != null) setState(() => _dateIso = _isoFromDate(picked));
+    if (picked == null) return;
+    setState(() {
+      _dateIso = _isoFromDate(picked);
+      _toIso = _nextDay(_dateIso);
+      _repriceNewBill();
+    });
+  }
+
+  String _nextDay(String iso) {
+    final d = parseAppDate(iso) ?? DateTime.now();
+    return _isoFromDate(DateTime(d.year, d.month, d.day + 1));
+  }
+
+  /// Saved bills and hand-typed rates are left alone.
+  void _repriceNewBill() {
+    if (_isEdit) return;
+    for (final l in _lines) {
+      if (l.rateEdited || l.item.text.trim().isEmpty) continue;
+      final r = _lookupRate(l.item.text, l.size.text);
+      if (r != null || _ws) l.rate.text = r == null ? '' : _qty(r);
+    }
+  }
+
+  Future<void> _pickToDate() async {
+    final from = parseAppDate(_dateIso) ?? DateTime.now();
+    final to = parseAppDate(_toIso) ?? from;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: to.isBefore(from) ? from : to,
+      firstDate: from,
+      lastDate: DateTime(from.year + 1, from.month, from.day),
+      locale: const Locale('en', 'GB'),
+    );
+    if (picked == null) return;
+    setState(() {
+      _toIso = _isoFromDate(picked);
+      _repriceNewBill();
+    });
   }
 
   void _toast(String m) =>
@@ -2187,12 +2250,10 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
 
     final Map<String, dynamic> body;
     if (_ws) {
-      final dateChanged = !_isEdit ||
-          _isoFromDate(parseAppDate(_e!.date) ?? DateTime.now()) != _dateIso;
       body = {
         'date': _dateIso,
-        if (dateChanged) 'dateFrom': _dateIso,
-        if (dateChanged) 'dateTo': _dateIso,
+        'dateFrom': _dateIso,
+        'dateTo': _toIso,
         'vendorName': _party.trim(),
         'billNo': _ref.text.trim(),
         'items': [
@@ -2556,7 +2617,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         l.size.text = v ?? '';
         if (l.rateEdited) return;
         final r = _lookupRate(l.item.text, l.size.text);
-        if (r != null) l.rate.text = _qty(r);
+        if (r != null || _ws) l.rate.text = r == null ? '' : _qty(r);
       }),
     );
   }
@@ -3104,9 +3165,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   if (!matched) return;
                   l.rateEdited = false;
                   final r = _lookupRate(v, l.size.text);
-                  if (r != null) {
-                    l.rate.text = _qty(r);
-                  }
+                  if (r != null || _ws) l.rate.text = r == null ? '' : _qty(r);
                 });
               },
               onAddNew: (v) => _addNewItem(l, v),
@@ -3517,7 +3576,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                         if (!matched) return;
                         l.rateEdited = false;
                         final r = _lookupRate(v, l.size.text);
-                        if (r != null) l.rate.text = _qty(r);
+                        if (r != null || _ws) l.rate.text = r == null ? '' : _qty(r);
                       });
                     },
                     onAddNew: (v) => _addNewItem(l, v),
@@ -3825,13 +3884,25 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                 InkWell(
                   onTap: _pickDate,
                   child: InputDecorator(
-                    decoration: const InputDecoration(
-                        labelText: 'Date',
-                        suffixIcon: Icon(Icons.calendar_today_rounded,
+                    decoration: InputDecoration(
+                        labelText: _ws ? 'From date' : 'Date',
+                        suffixIcon: const Icon(Icons.calendar_today_rounded,
                             size: 18)),
                     child: Text(_showDate(_dateIso)),
                   ),
                 ),
+                if (_ws) ...[
+                  const SizedBox(height: 12),
+                  InkWell(
+                    onTap: _pickToDate,
+                    child: InputDecorator(
+                      decoration: const InputDecoration(
+                          labelText: 'To date (Paper rate date)',
+                          suffixIcon: Icon(Icons.event_rounded, size: 18)),
+                      child: Text(_showDate(_toIso)),
+                    ),
+                  ),
+                ],
                 const SizedBox(height: 12),
                 _SuggestField(
                   label: partyLabel,

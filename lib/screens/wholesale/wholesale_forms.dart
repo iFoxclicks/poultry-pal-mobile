@@ -1124,7 +1124,13 @@ class WholesaleAccountantFormPage extends StatefulWidget {
     required this.history,
     this.editing,
     this.driverDraft,
+    this.billNo,
+    this.billDate,
   });
+
+  /// Set by "Add sale" on a bill card, so the form opens on that bill.
+  final String? billNo;
+  final String? billDate;
 
   @override
   State<WholesaleAccountantFormPage> createState() => _WholesaleAccountantFormPageState();
@@ -1132,7 +1138,8 @@ class WholesaleAccountantFormPage extends StatefulWidget {
 
 class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPage> {
   late DateTime _date;
-  final _billNo = TextEditingController();
+  final _billNo = TextEditingController(); // all bills, joined by ","
+  final _addBill = TextEditingController(); // the one being typed
   final _origBirds = TextEditingController();
   final _origLoad = TextEditingController();
   String _customer = '';
@@ -1200,7 +1207,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         ));
       }
     } else {
-      _billNo.text = _o.latestBillNo;
+      _billNo.text = widget.billNo ?? _o.latestBillNo;
+      if (widget.billDate != null) _date = _parseDate(widget.billDate!) ?? _date;
       _autofillBill();
       final d = widget.driverDraft;
       if (d != null) _loadFromDriver(d);
@@ -1322,7 +1330,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
   @override
   void dispose() {
     for (final c in [
-      _billNo, _origBirds, _origLoad, _newName, _dc, _remarks,
+      _billNo, _addBill, _origBirds, _origLoad, _newName, _dc, _remarks,
       _birds, _load, _box, _rate, _adjust, _paid,
     ]) {
       c.dispose();
@@ -1334,10 +1342,10 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
 
   List<WholesaleEntry> get _siblings {
-    final bill = _billNo.text.trim();
+    final bill = _billParts.join(',');
     if (bill.isEmpty) return const [];
     return widget.history
-        .where((h) => h.billNo.trim() == bill && h.id != widget.editing?.id)
+        .where((h) => _splitBills(h.billNo).join(',') == bill && h.id != widget.editing?.id)
         .toList();
   }
 
@@ -1360,11 +1368,28 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
   }
 
   /// A merged bill is typed / stored as "10375,10377".
-  List<String> get _billParts => _billNo.text
-      .split(',')
-      .map((t) => t.trim())
-      .where((t) => t.isNotEmpty)
-      .toList();
+  static List<String> _splitBills(String text) =>
+      text.split(',').map((t) => t.trim()).where((t) => t.isNotEmpty).toList();
+
+  List<String> get _billParts => _splitBills(_billNo.text);
+
+  /// The only place the bill list changes by hand, so saved birds / load are never
+  /// overwritten just because a field lost focus.
+  void _setBills(Iterable<String> bills) {
+    final hadData = _billPurchases.isNotEmpty || _siblings.isNotEmpty;
+    _billNo.text = bills.toSet().join(',');
+    if (hadData) {
+      _origBirds.clear();
+      _origLoad.clear();
+    }
+    _autofillBill();
+  }
+
+  void _commitBill() {
+    final typed = _splitBills(_addBill.text);
+    _addBill.clear();
+    if (typed.isNotEmpty) setState(() => _setBills([..._billParts, ...typed]));
+  }
 
   List<WsPurchaseBill> get _billPurchases => _o.purchaseBills
       .where((p) => _billParts.contains(p.billNo.trim()))
@@ -1372,23 +1397,36 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
 
   /// Tick one or more purchase bills that have no wholesale entry yet.
   Future<void> _pickBills() async {
-    final pending = _o.purchaseBills.where((p) => !p.entered).toList();
+    // Web rule: the entry date's bills (sold ones too), plus those already on this entry.
+    final day =
+        '${_date.year}-${_date.month.toString().padLeft(2, '0')}-${_date.day.toString().padLeft(2, '0')}';
+    final bills = _o.purchaseBills
+        .where((p) => p.date.startsWith(day) || _billParts.contains(p.billNo))
+        .toList();
     final selected = _billParts.toSet();
     final done = await showModalBottomSheet<bool>(
       context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('Purchase bills · $day',
+                style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
             Flexible(
-              child: pending.isEmpty
+              child: bills.isEmpty
                   ? const Padding(
                       padding: EdgeInsets.all(24),
-                      child: Text('No pending purchase bills'))
+                      child: Text('No purchase bills on this date'))
                   : ListView(shrinkWrap: true, children: [
-                      for (final p in pending)
+                      for (final p in bills)
                         CheckboxListTile(
                           value: selected.contains(p.billNo),
                           title: Text('Bill ${p.billNo}'),
+                          secondary: p.entered
+                              ? const Text('Already sold',
+                                  style: TextStyle(fontSize: 11, color: AppColors.textMuted))
+                              : null,
                           subtitle: Text([
                             '${p.vendor} · ${p.date}',
                             '${_qty(p.birds)} birds · ${_qty(_r2(p.kg))} kg',
@@ -1401,21 +1439,22 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
                         ),
                     ]),
             ),
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Done'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(48)),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Done'),
+              ),
             ),
           ]),
         ),
       ),
     );
     if (done != true || !mounted) return;
-    setState(() {
-      _billNo.text = selected.join(',');
-      _origBirds.clear();
-      _origLoad.clear();
-      _autofillBill();
-    });
+    // Nothing changed: keep the birds / load already typed or saved.
+    if (selected.length == _billParts.length && selected.containsAll(_billParts)) return;
+    setState(() => _setBills(selected));
   }
 
   /// Fill original birds / load from the purchase bill, else from earlier dispatches of this bill.
@@ -1740,6 +1779,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
   double get _lineAmount => _lines.fold(0.0, (s, l) => s + l.amount);
 
   Future<void> _save() async {
+    _commitBill(); // a number typed but not yet added still counts
     final newName = _newName.text.trim();
     if (_adding ? newName.isEmpty : _customer.isEmpty) {
       _snack(_adding ? 'Enter a new customer name' : 'Please select a customer');
@@ -2068,23 +2108,39 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
                   _date = d ?? _date;
                   _syncRate();
                 })),
+            if (_billParts.isNotEmpty)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Wrap(spacing: 8, runSpacing: 4, children: [
+                  for (final bill in _billParts)
+                    InputChip(
+                      label: Text('Bill $bill'),
+                      onDeleted: () => setState(
+                          () => _setBills(_billParts.where((x) => x != bill))),
+                    ),
+                ]),
+              ),
             Row(children: [
               Expanded(
-                child: Focus(
-                  onFocusChange: (has) {
-                    if (!has) setState(_autofillBill);
+                child: TextField(
+                  controller: _addBill,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _commitBill(),
+                  onTapOutside: (_) {
+                    _commitBill();
+                    FocusManager.instance.primaryFocus?.unfocus();
                   },
-                  child: TextField(
-                    controller: _billNo,
-                    decoration: InputDecoration(
-                      labelText: 'Bill No',
-                      suffixIcon: _isEdit
-                          ? null
-                          : IconButton(
-                              icon: const Icon(Icons.checklist),
-                              tooltip: 'Pick purchase bills',
-                              onPressed: _pickBills,
-                            ),
+                  decoration: InputDecoration(
+                    labelText: 'Add bill no',
+                    prefixIcon: IconButton(
+                      icon: const Icon(Icons.add_circle_outline),
+                      tooltip: 'Add this bill',
+                      onPressed: _commitBill,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: const Icon(Icons.checklist),
+                      tooltip: 'Pick purchase bills',
+                      onPressed: _pickBills,
                     ),
                   ),
                 ),

@@ -12,6 +12,7 @@ import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../utils/time_format.dart';
 import '../../widgets/common.dart';
+import 'advances_screen.dart';
 import 'attendance_proof_dialog.dart';
 
 /// ---------------------------------------------------------------------------
@@ -762,6 +763,12 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       appBar: AppBar(
         title: const Text('Staff Attendance'),
         actions: [
+          IconButton(
+            tooltip: 'Advances',
+            icon: const Icon(Icons.account_balance_wallet_outlined),
+            onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const AdvancesScreen())),
+          ),
           IconButton(
             tooltip: 'Shift timing rules',
             onPressed: _openShiftSettings,

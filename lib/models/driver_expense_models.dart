@@ -62,6 +62,7 @@ class DriverExpense {
   final String vendorName; // that trip's vendor
   final List<String> receiptIds; // receipt photos attached (empty = none)
   final String driverName;
+  final String resultId; // entry it was added to
   final String resultBillNo; // purchase it was added to
   final String rejectReason;
   final String createdAt;
@@ -78,6 +79,7 @@ class DriverExpense {
     this.vendorName = '',
     this.receiptIds = const [],
     this.driverName = '',
+    this.resultId = '',
     this.resultBillNo = '',
     this.rejectReason = '',
     this.createdAt = '',
@@ -101,6 +103,7 @@ class DriverExpense {
         vendorName: asString(j['vendorName']),
         receiptIds: _receiptIds(j),
         driverName: asString(j['driverName']),
+        resultId: asString(j['resultId']),
         resultBillNo: asString(j['resultBillNo']),
         rejectReason: asString(j['rejectReason']),
         createdAt: asString(j['createdAt']),

@@ -37,6 +37,13 @@ class PurchaseEntryService {
     await ApiClient.patch('/purchases', {...body, 'id': id, 'channel': channel});
   }
 
+  /// Changes only the cutting rates of one wholesale bill; the server recalculates it.
+  static Future<void> saveCuttingRates(
+      String id, List<Map<String, dynamic>> rates) async {
+    await ApiClient.patch(
+        '/purchases', {'id': id, 'action': 'cuttingRates', 'rates': rates});
+  }
+
   static Future<void> delete(String channel, String id) async {
     await ApiClient.delete(
         '/purchases?id=${Uri.encodeQueryComponent(id)}&channel=$channel');

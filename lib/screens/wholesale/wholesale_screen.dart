@@ -56,6 +56,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
   String _query = '';
   DateTimeRange? _dateFilter;
   final Set<String> _expandedBills = {};
+  String _status = 'all'; // accountant list: all | open (to sell) | sold
 
   bool get _isAdmin => context.read<AuthProvider>().user?.isAdmin ?? false;
   String get _mode => _isAdmin
@@ -166,7 +167,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     if (saved == true && mounted) _load();
   }
 
-  Future<void> _openForm({WholesaleEntry? editing}) async {
+  Future<void> _openForm({WholesaleEntry? editing, String? billNo, String? billDate}) async {
     final res = _result;
     if (res == null) return;
     final saved = await Navigator.of(context).push<bool>(MaterialPageRoute(
@@ -177,7 +178,9 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
               mode: _mode,
               options: res.options,
               history: res.entries,
-              editing: editing),
+              editing: editing,
+              billNo: billNo,
+              billDate: billDate),
     ));
     if (saved == true) _load();
   }
@@ -337,6 +340,17 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
 
   void _showDetail(WholesaleEntry e) {
     final canDelete = _result?.canDelete ?? false;
+    // Weight loss for this entry only: its birds against their loaded weight, with the
+    // bill's dead-bird weight shared by birds (same rule as the web).
+    final rows = (_result?.entries ?? <WholesaleEntry>[])
+        .where((x) => x.billNo.trim() == e.billNo.trim())
+        .toList();
+    final bill = _BillGroup(e.billNo, rows.isEmpty ? [e] : rows);
+    final expected =
+        bill.originalBirds > 0 ? bill.originalLoadKg * e.birds / bill.originalBirds : 0.0;
+    final mortShare = bill.totalBirds > 0 ? bill.mortalityKg * e.birds / bill.totalBirds : 0.0;
+    final lossBefore = expected > 0 ? (expected - e.kg) / expected * 100 : 0.0;
+    final lossAfter = expected > 0 ? (expected - mortShare - e.kg) / expected * 100 : 0.0;
     Widget kv(String k, String v, {Color? color, bool bold = false}) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
           child: Row(children: [
@@ -388,9 +402,10 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
                 kv('Original birds / load',
                     '${_qty(e.originalBirds)} / ${_qty(e.originalLoadWeight)} kg'),
                 kv('Mortality', '${_qty(e.mortality)} birds · ${_qty(e.mortalityWeight)} kg'),
-                kv('Balance birds / kg', '${_qty(e.balanceQty)} / ${_qty(e.balanceKg)}'),
+                kv('Balance birds / kg',
+                    '${_qty(e.balanceQty)} / ${_qty(e.originalBirds > 0 ? e.originalLoadWeight * e.balanceQty / e.originalBirds : 0)}'),
                 kv('Loss % (before / after mortality)',
-                    '${e.beforeLossPct.toStringAsFixed(2)} / ${e.afterLossPct.toStringAsFixed(2)}'),
+                    '${lossBefore.toStringAsFixed(2)} / ${lossAfter.toStringAsFixed(2)}'),
               ],
               if (e.remarks.isNotEmpty) kv('Remarks', e.remarks),
               const SizedBox(height: 14),
@@ -485,7 +500,16 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
       map.putIfAbsent(k, () => []).add(e);
     }
     final groups = map.entries.map((m) => _BillGroup(m.key, m.value)).toList();
+    // Same order as the web: newest date first, customers by name inside a bill.
+    DateTime day(_BillGroup g) => g.rows
+        .map((e) => parseAppDate(e.date) ?? DateTime(1970))
+        .reduce((a, b) => a.isAfter(b) ? a : b);
+    for (final g in groups) {
+      g.rows.sort((a, b) => a.party.toLowerCase().compareTo(b.party.toLowerCase()));
+    }
     groups.sort((a, b) {
+      final byDate = day(b).compareTo(day(a));
+      if (byDate != 0) return byDate;
       final x = int.tryParse(a.billNo), y = int.tryParse(b.billNo);
       if (x != null && y != null) return y.compareTo(x);
       return b.billNo.compareTo(a.billNo);
@@ -518,49 +542,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     );
   }
 
-  /// Soft grey rounded panel that groups a few metric rows.
-  Widget _panel(List<Widget> rows) => Container(
-        width: double.infinity,
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: AppColors.bgPage,
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: Column(children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            rows[i],
-            if (i != rows.length - 1) const SizedBox(height: 12),
-          ],
-        ]),
-      );
-
-  Widget _sectionLabel(String text) => Padding(
-        padding: const EdgeInsets.only(bottom: 8),
-        child: Text(
-          text.toUpperCase(),
-          style: const TextStyle(
-              fontSize: 10,
-              letterSpacing: 1.2,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textMuted),
-        ),
-      );
-
-  /// Small rounded tag used for quick facts (birds / kg / rate).
-  Widget _chip(String text) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: AppColors.bgPage,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(text,
-            style: const TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: AppColors.textSecondary)),
-      );
-
-  /// One customer line inside an expanded bill — compact list row.
+  /// One customer line inside an expanded bill.
   Widget _customerRow(WholesaleEntry e) {
     final due = e.outstanding > 0.009;
     final avg = e.birds > 0 ? (e.kg / e.birds).toStringAsFixed(3) : '—';
@@ -568,78 +550,222 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
       onTap: () => _showDetail(e),
       child: Padding(
         padding: const EdgeInsets.all(12),
-        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Container(
-            width: 36,
-            height: 36,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(color: _bg(e.status), shape: BoxShape.circle),
-            child: Text(
-              e.party.isNotEmpty ? e.party[0].toUpperCase() : '?',
-              style: TextStyle(color: _fg(e.status), fontWeight: FontWeight.w800),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(e.party.isEmpty ? '—' : e.party,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Expanded(
+              child: Text(e.party.isEmpty ? '—' : e.party,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary)),
-              const SizedBox(height: 6),
-              Wrap(spacing: 6, runSpacing: 6, children: [
-                _chip('${_qty(e.birds)} birds'),
-                _chip('${_qty(e.kg)} kg'),
-                _chip('₹${_qty(e.rate)}/kg'),
-              ]),
-              const SizedBox(height: 8),
-              Text(
-                'DC ${e.dcNo.isEmpty ? '—' : e.dcNo}  ·  Load ${_qty(e.loadWeight)}  ·  '
-                'Empty ${_qty(e.emptyWeight)}  ·  Avg ${avg}  ·  Paid ${_money(e.paid)}',
-                style: const TextStyle(fontSize: 11, height: 1.4, color: AppColors.textMuted),
-              ),
-              if (due)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text('Outstanding ${_money(e.outstanding)}',
-                      style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.danger)),
-                ),
-              if (e.remarks.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 6),
-                  child: Text(e.remarks,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          fontSize: 11,
-                          fontStyle: FontStyle.italic,
-                          color: AppColors.textMuted)),
-                ),
-            ]),
-          ),
-          const SizedBox(width: 10),
-          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                      fontSize: 14, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
+            ),
+            const SizedBox(width: 10),
             Text(_money(e.amount),
                 style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textPrimary)),
-            const SizedBox(height: 4),
-            StatusPill(label: e.status, fg: _fg(e.status), bg: _bg(e.status)),
+                    fontSize: 15, fontWeight: FontWeight.w800, color: AppColors.textPrimary)),
           ]),
+          const SizedBox(height: 4),
+          Text('${_qty(e.birds)} birds  ·  ${_qty(e.kg)} kg  ×  ₹${_qty(e.rate)}',
+              style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary)),
+          const SizedBox(height: 3),
+          Text(
+              'DC ${e.dcNo.isEmpty ? '—' : e.dcNo}  ·  Load ${_qty(e.loadWeight)}  ·  '
+              'Empty ${_qty(e.emptyWeight)}  ·  Avg $avg',
+              style: const TextStyle(fontSize: 11, height: 1.4, color: AppColors.textMuted)),
+          const SizedBox(height: 8),
+          Row(children: [
+            StatusPill(label: e.status, fg: _fg(e.status), bg: _bg(e.status)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                  'Paid ${_money(e.paid)}${due ? '  ·  Due ${_money(e.outstanding)}' : ''}',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: due ? AppColors.danger : AppColors.textMuted)),
+            ),
+          ]),
+          if (e.remarks.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(e.remarks,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontSize: 11, fontStyle: FontStyle.italic, color: AppColors.textMuted)),
+            ),
         ]),
       ),
     );
   }
 
+  /// All bills matching search and date, newest first, including bills with no sale yet.
+  /// The status tab is applied afterwards so every tab can show its count.
+  List<_BillItem> _billItems(List<WholesaleEntry> filtered) {
+    // Search picks the bills; each card still totals all of that bill's customers.
+    final wanted = filtered.map((e) => e.billNo.trim()).toSet();
+    final all = _result?.entries ?? const <WholesaleEntry>[];
+    final groups = _groupByBill(all.where((e) => wanted.contains(e.billNo.trim())).toList());
+
+    final used = {
+      for (final e in all)
+        for (final part in e.billNo.split(',')) part.trim()
+    };
+    final items = <_BillItem>[
+      for (final g in groups)
+        _BillItem(parseAppDate(g.date) ?? DateTime(1970), g.billNo, group: g),
+    ];
+    for (final p in _result?.options.purchaseBills ?? <WsPurchaseBill>[]) {
+      if (p.entered || used.contains(p.billNo.trim())) continue;
+      final day = parseAppDate(p.date) ?? DateTime(1970);
+      if (_dateFilter != null) {
+        final end = _dateFilter!.end.add(const Duration(days: 1));
+        if (day.isBefore(_dateFilter!.start) || !day.isBefore(end)) continue;
+      }
+      if (_query.trim().isNotEmpty && !matchesQuery(_query, [p.billNo, p.vendor])) continue;
+      items.add(_BillItem(day, p.billNo, unsold: p));
+    }
+    items.sort((a, b) {
+      final byDate = b.day.compareTo(a.day);
+      if (byDate != 0) return byDate;
+      final x = int.tryParse(a.billNo), y = int.tryParse(b.billNo);
+      return x != null && y != null ? y.compareTo(x) : b.billNo.compareTo(a.billNo);
+    });
+    return items;
+  }
+
+  /// Bill cards under date headings for the selected status tab.
+  List<Widget> _billList(List<_BillItem> items) {
+    final out = <Widget>[];
+    DateTime? last;
+    for (final i in items) {
+      if (_status == 'open' && !i.isOpen) continue;
+      if (_status == 'sold' && !i.isSold) continue;
+      if (i.day != last) {
+        last = i.day;
+        out.add(Padding(
+          padding: const EdgeInsets.fromLTRB(2, 4, 0, 8),
+          child: Text(i.day.year == 1970 ? 'No date' : _fmtDate(i.day),
+              style: const TextStyle(
+                  fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
+        ));
+      }
+      out.add(i.group != null ? _billGroupCard(i.group!) : _unsoldCard(i.unsold!));
+    }
+    return out;
+  }
+
+  /// Accountant header: what is left to sell first, then the money.
+  Widget _accountantSummary(List<WholesaleEntry> list, List<_BillItem> items) {
+    final total = list.fold<double>(0, (s, e) => s + e.amount);
+    final kg = list.fold<double>(0, (s, e) => s + e.kg);
+    final due = list.fold<double>(0, (s, e) => s + (e.outstanding > 0 ? e.outstanding : 0));
+    final open = items.where((i) => i.isOpen).toList();
+    final birdsLeft = open.fold<double>(0, (s, i) => s + i.birdsLeft);
+    final kgLeft = open.fold<double>(0, (s, i) => s + i.kgLeft);
+
+    Widget cell(String label, String value, Color color) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+            const SizedBox(height: 3),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(value,
+                  maxLines: 1,
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: color)),
+            ),
+          ]),
+        );
+
+    return AppCard(
+      padding: EdgeInsets.zero,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppColors.primary,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.lg)),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('Left to sell',
+                style: TextStyle(fontSize: 12, color: Colors.white70)),
+            const SizedBox(height: 2),
+            Text('${_qty(birdsLeft)} birds',
+                style: const TextStyle(
+                    fontSize: 28, fontWeight: FontWeight.w800, color: Colors.white)),
+            Text('${_qty(kgLeft)} kg  ·  ${open.length} open ${open.length == 1 ? 'bill' : 'bills'}',
+                style: const TextStyle(fontSize: 12.5, color: Colors.white)),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            cell('Total sales', _money(total), AppColors.textPrimary),
+            const SizedBox(width: 8),
+            cell('Sold weight', '${_qty(kg)} kg', AppColors.blue),
+            const SizedBox(width: 8),
+            cell('Receivable', _money(due), due > 0 ? AppColors.danger : AppColors.success),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  Widget _addSaleButton(String billNo, String date) => FilledButton.icon(
+        onPressed: () => _openForm(billNo: billNo, billDate: date),
+        icon: const Icon(Icons.add_rounded, size: 18),
+        label: const Text('Add sale'),
+        style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+      );
+
+  Widget _tag(String text, {Color fg = AppColors.textSecondary, Color bg = AppColors.bgPage}) =>
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(6)),
+        child: Text(text,
+            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: fg)),
+      );
+
+  /// A purchase bill that has no sale yet.
+  Widget _unsoldCard(WsPurchaseBill p) => Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: AppCard(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Bill ${p.billNo}',
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                if (p.vendor.isNotEmpty)
+                  Text(p.vendor,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                const SizedBox(height: 6),
+                Text('${_qty(p.birds)} birds  ·  ${_qty(p.kg)} kg',
+                    style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textSecondary)),
+                const SizedBox(height: 6),
+                _tag('No sale yet', fg: AppColors.warning, bg: AppColors.warningLight),
+              ]),
+            ),
+            const SizedBox(width: 10),
+            _addSaleButton(p.billNo, p.date),
+          ]),
+        ),
+      );
+
   Widget _billGroupCard(_BillGroup g) {
     final open = _expandedBills.contains(g.billNo);
+    final size = _billSize(g);
+    final soldOut = g.originalBirds > 0 && g.balanceBirds <= 0;
     final hasMortality = g.mortalityBirds > 0 || g.mortalityKg > 0;
     final billDue =
         g.rows.fold<double>(0, (s, e) => s + (e.outstanding > 0 ? e.outstanding : 0));
@@ -652,9 +778,10 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     final namesText = names.isEmpty
         ? ''
         : names.take(2).join(', ') + (names.length > 2 ? ' +${names.length - 2}' : '');
+    String lossText(double v) => '${v.toStringAsFixed(2)}%';
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.only(bottom: 10),
       child: AppCard(
         padding: EdgeInsets.zero,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -665,70 +792,95 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
             }),
             child: Padding(
               padding: const EdgeInsets.all(14),
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryLight,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Icon(Icons.receipt_long_rounded,
-                        size: 20, color: AppColors.primaryDark),
-                  ),
-                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      Text('Bill ${g.billNo}',
+                      Text('Bill ${g.billNo.split(',').join(', ')}',
                           style: const TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w800,
                               color: AppColors.textPrimary)),
-                      const SizedBox(height: 2),
-                      Text(
-                          '${_showDate(g.date)} · ${g.customerCount} customer${g.customerCount == 1 ? '' : 's'}',
-                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
-                      if (namesText.isNotEmpty) ...[
-                        const SizedBox(height: 2),
+                      if (namesText.isNotEmpty)
                         Text(namesText,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 11.5, color: AppColors.textSecondary)),
-                      ],
+                            style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
                     ]),
                   ),
-                  const SizedBox(width: 8),
-                  Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                    Text(_money(g.totalAmount),
-                        style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: AppColors.textPrimary)),
-                    const SizedBox(height: 4),
-                    StatusPill(
-                      label: hasDue ? 'Due ${_money(billDue)}' : 'All paid',
-                      fg: hasDue ? AppColors.danger : AppColors.success,
-                      bg: hasDue ? AppColors.dangerLight : AppColors.successLight,
-                    ),
-                  ]),
+                  if (size.isNotEmpty) ...[const SizedBox(width: 8), _tag(size)],
+                  if (soldOut) ...[
+                    const SizedBox(width: 6),
+                    _tag('Sold out', fg: AppColors.success, bg: AppColors.successLight),
+                  ],
+                  const SizedBox(width: 4),
                   AnimatedRotation(
                     turns: open ? 0.5 : 0,
                     duration: const Duration(milliseconds: 200),
                     child: const Icon(Icons.expand_more_rounded, color: AppColors.textMuted),
                   ),
                 ]),
-                const SizedBox(height: 12),
-                _panel([
-                  Row(children: [
-                    _metric('Birds', _qty(g.totalBirds)),
-                    _metric('Weight kg', _qty(g.totalKg)),
-                    _metric('Balance kg', _qty(g.balanceKg)),
-                    _metric('Wt loss %', '${g.beforePct.toStringAsFixed(2)}%',
-                        sub: hasMortality ? 'after ${g.afterPct.toStringAsFixed(2)}%' : null),
-                  ]),
+                if (g.originalBirds > 0) ...[
+                  const SizedBox(height: 12),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    child: LinearProgressIndicator(
+                      value: ((g.originalBirds - g.balanceBirds) / g.originalBirds)
+                          .clamp(0.0, 1.0),
+                      minHeight: 8,
+                      color: soldOut ? AppColors.success : AppColors.primary,
+                      backgroundColor: AppColors.bgPage,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                      '${_qty(g.originalBirds - g.balanceBirds)} of ${_qty(g.originalBirds)} birds gone'
+                      '${hasMortality ? ' (${_qty(g.mortalityBirds)} dead)' : ''}',
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
+                ],
+                const SizedBox(height: 10),
+                Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(_money(g.totalAmount),
+                          style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary)),
+                      const SizedBox(height: 2),
+                      Text(hasDue ? 'Due ${_money(billDue)}' : 'All paid',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: hasDue ? AppColors.danger : AppColors.success)),
+                    ]),
+                  ),
+                  Text(
+                      'Loss ${lossText(g.beforePct)}'
+                      '${hasMortality ? '\nafter dead ${lossText(g.afterPct)}' : ''}',
+                      textAlign: TextAlign.end,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
                 ]),
+                if (g.balanceBirds > 0) ...[
+                  const Divider(height: 22, color: AppColors.border),
+                  Row(children: [
+                    Expanded(
+                      child: Text.rich(TextSpan(children: [
+                        TextSpan(
+                            text: _qty(g.balanceBirds),
+                            style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary)),
+                        TextSpan(
+                            text: ' birds left\n${_qty(g.balanceKg)} kg',
+                            style: const TextStyle(
+                                fontSize: 12, color: AppColors.textSecondary)),
+                      ])),
+                    ),
+                    if (g.billNo != '—') _addSaleButton(g.billNo, g.date),
+                  ]),
+                ],
               ]),
             ),
           ),
@@ -740,70 +892,56 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
                 ? const SizedBox(width: double.infinity)
                 : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     const Divider(height: 1),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 0),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Container(
+                      color: AppColors.bgPage,
+                      padding: const EdgeInsets.all(14),
+                      child: Column(children: [
                         Row(children: [
-                          Expanded(child: _sectionLabel('Load & mortality')),
-                          if (g.billNo != '—')
-                            TextButton.icon(
-                              icon: const Icon(Icons.heart_broken_outlined, size: 16),
-                              label: const Text('Mortality (whole bill)',
-                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
-                              style: TextButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(horizontal: 8),
-                              ),
-                              onPressed: () =>
-                                  _mortality(g.billNo, g.mortalityBirds, g.mortalityKg),
+                          _metric('Original birds', _qty(g.originalBirds)),
+                          _metric('Original load', '${_qty(g.originalLoadKg)} kg'),
+                        ]),
+                        const SizedBox(height: 12),
+                        Row(children: [
+                          _metric('Balance birds', _qty(g.balanceBirds)),
+                          _metric('Mortality',
+                              '${_qty(g.mortalityBirds)} birds · ${_qty(g.mortalityKg)} kg'),
+                        ]),
+                      ]),
+                    ),
+                    if (g.billNo != '—')
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+                        child: Wrap(spacing: 8, runSpacing: 4, children: [
+                          OutlinedButton.icon(
+                            icon: const Icon(Icons.heart_broken_outlined, size: 16),
+                            label: const Text('Bill mortality'),
+                            onPressed: () =>
+                                _mortality(g.billNo, g.mortalityBirds, g.mortalityKg),
+                          ),
+                          for (final o in _mergeCandidates(g))
+                            OutlinedButton.icon(
+                              icon: const Icon(Icons.merge_rounded, size: 16),
+                              label: Text('Merge with Bill ${o.billNo}'),
+                              onPressed: () => _merge(g.billNo, o.billNo),
                             ),
                         ]),
-                        _panel([
-                          Row(children: [
-                            _metric('Original birds', _qty(g.originalBirds)),
-                            _metric('Original load', '${_qty(g.originalLoadKg)} kg'),
-                          ]),
-                          Row(children: [
-                            _metric('Balance birds', _qty(g.balanceBirds)),
-                            _metric('Mortality',
-                                '${_qty(g.mortalityBirds)} birds · ${_qty(g.mortalityKg)} kg'),
-                          ]),
-                        ]),
-                      ]),
-                    ),
-                    for (final o in _mergeCandidates(g))
-                      TextButton.icon(
-                        icon: const Icon(Icons.merge_rounded, size: 16),
-                        label: Text('Merge with Bill ${o.billNo}'),
-                        onPressed: () => _merge(g.billNo, o.billNo),
                       ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 14, 14, 0),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        _sectionLabel('Customers (${g.rows.length})'),
-                        Container(
-                          clipBehavior: Clip.antiAlias,
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.border),
-                          ),
-                          child: Material(
-                            type: MaterialType.transparency,
-                            child: Column(children: [
-                              for (var i = 0; i < g.rows.length; i++) ...[
-                                if (i > 0) const Divider(height: 1, color: AppColors.border),
-                                _customerRow(g.rows[i]),
-                              ],
-                            ]),
-                          ),
-                        ),
-                      ]),
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 2),
+                      child: Text('Customers (${g.rows.length}) · tap for details',
+                          style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textMuted)),
                     ),
-                    const Padding(
-                      padding: EdgeInsets.fromLTRB(14, 10, 14, 12),
-                      child: Text('Tap a customer for details, edit, share or mortality',
-                          style: TextStyle(fontSize: 11, color: AppColors.textMuted)),
+                    Material(
+                      type: MaterialType.transparency,
+                      child: Column(children: [
+                        for (var i = 0; i < g.rows.length; i++) ...[
+                          if (i > 0) const Divider(height: 1, color: AppColors.border),
+                          _customerRow(g.rows[i]),
+                        ],
+                      ]),
                     ),
                   ]),
           ),
@@ -858,6 +996,11 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
     final res = _result;
     final list = _filtered;
 
+    final items = _isCashier ? const <_BillItem>[] : _billItems(list);
+    final billCards = _billList(items);
+    final openCount = items.where((i) => i.isOpen).length;
+    final soldCount = items.where((i) => i.isSold).length;
+
     Widget body;
     if (_loading && res == null) {
       body = const Center(child: CircularProgressIndicator());
@@ -888,7 +1031,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
             ),
             const SizedBox(height: 12),
           ],
-          _summary(list),
+          _isCashier ? _summary(list) : _accountantSummary(list, items),
           const SizedBox(height: 12),
           Row(children: [
             Expanded(
@@ -932,7 +1075,23 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
               ]),
             ),
           const SizedBox(height: 12),
-          if (list.isEmpty)
+          if (!_isCashier) ...[
+            // Align lets the toggle hug its tabs instead of stretching across the screen.
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedControl<String>(
+                value: _status,
+                onChanged: (v) => setState(() => _status = v),
+                options: [
+                  SegmentOption(value: 'all', label: 'All (${items.length})'),
+                  SegmentOption(value: 'open', label: 'To sell ($openCount)'),
+                  SegmentOption(value: 'sold', label: 'Sold out ($soldCount)'),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (_isCashier ? list.isEmpty : billCards.isEmpty)
             EmptyState(
               icon: Icons.storefront_outlined,
               message: 'No wholesale sales found',
@@ -944,7 +1103,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
             if (_isCashier)
               for (final e in list) _tile(e)
             else
-              for (final g in _groupByBill(list)) _billGroupCard(g),
+              ...billCards,
         ],
       );
     }
@@ -967,7 +1126,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
               icon: Badge(
                 isLabelVisible: _driverPending > 0,
                 label: Text('$_driverPending'),
-                child: const Icon(Icons.storefront_outlined),
+                child: const Icon(Icons.local_shipping_outlined),
               ),
               onPressed: _openDriverDeliveries,
             ),
@@ -988,6 +1147,22 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
 }
 
 
+/// A card in the accountant list: a bill with sales, or a purchase bill with none.
+class _BillItem {
+  final DateTime day;
+  final String billNo;
+  final _BillGroup? group;
+  final WsPurchaseBill? unsold;
+  _BillItem(this.day, this.billNo, {this.group, this.unsold});
+
+  bool get isOpen =>
+      group == null || (group!.originalBirds > 0 && group!.balanceBirds > 0);
+  bool get isSold =>
+      group != null && group!.originalBirds > 0 && group!.balanceBirds <= 0;
+  double get birdsLeft => group?.balanceBirds ?? unsold!.birds;
+  double get kgLeft => group?.balanceKg ?? unsold!.kg;
+}
+
 /// One accountant bill (same Bill No) with all its customer rows, as on the web.
 class _BillGroup {
   final String billNo;
@@ -1007,11 +1182,12 @@ class _BillGroup {
     final v = originalBirds - totalBirds - mortalityBirds;
     return v < 0 ? 0 : v;
   }
-  double get balanceKg {
-    final v = originalLoadKg - totalKg - mortalityKg;
-    return v < 0 ? 0 : v;
-  }
-  double get beforePct => originalLoadKg > 0 ? (originalLoadKg - totalKg) / originalLoadKg * 100 : 0;
+  // Same rules as the web page: the balance is the loaded weight of the birds not yet
+  // issued, and weight loss compares only the issued birds with what they weighed loaded.
+  double get balanceKg => originalBirds > 0 ? originalLoadKg * balanceBirds / originalBirds : 0;
+  double get _expectedKg =>
+      originalBirds > 0 && totalBirds > 0 ? originalLoadKg * totalBirds / originalBirds : 0;
+  double get beforePct => _expectedKg > 0 ? (_expectedKg - totalKg) / _expectedKg * 100 : 0;
   double get afterPct =>
-      originalLoadKg > 0 ? ((originalLoadKg - totalKg) - mortalityKg) / originalLoadKg * 100 : 0;
+      _expectedKg > 0 ? (_expectedKg - mortalityKg - totalKg) / _expectedKg * 100 : 0;
 }

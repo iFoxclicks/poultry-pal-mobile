@@ -83,11 +83,59 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
     }
   }
 
-  List<WholesaleSaleSummary> get _pendingReceipts =>
-      _sales.where((s) => s.outstanding > 0.01).toList();
+  // ──────────────────────────────────────────────────────────────
+  // Retail / Wholesale (same rule as the web page)
+  // ──────────────────────────────────────────────────────────────
+  /// 'retail', 'wholesale', or null when the party has no customer type.
+  String? _partyChannel(String name) {
+    final key = name.trim().toLowerCase();
+    for (final p in _parties) {
+      if (p.name.trim().toLowerCase() != key) continue;
+      if (p.type == 'Retail Customer') return 'retail';
+      if (p.type == 'Wholesale Customer' || p.type == 'Supplier') return 'wholesale';
+    }
+    return null;
+  }
 
-  List<PurchaseSummary> get _pendingPayments =>
-      _purchases.where((p) => p.outstanding > 0.01).toList();
+  /// A voucher belongs to the side that owns its cash / bank account.
+  String? _voucherChannel(Voucher v) {
+    for (final a in _accounts) {
+      if (a.id != v.accountId) continue;
+      if (a.role == 'retail_cashier') return 'retail';
+      if (a.role == 'wholesale_accountant') return 'wholesale';
+    }
+    return null;
+  }
+
+  /// The side being shown: admin follows the switch, others see their own.
+  String? get _side {
+    if (_isAdmin) return _scope == 'all' ? null : _scope;
+    final role = context.read<AuthProvider>().user?.role;
+    if (role == 'retail_cashier') return 'retail';
+    if (role == 'wholesale_accountant') return 'wholesale';
+    return null;
+  }
+
+  /// Editing keeps every account, so the saved one is always in the list.
+  List<Account> _accountsFor(Voucher? editing, PendingInvoice? prefill) {
+    if (editing != null) return _accounts;
+    final side = _side ??
+        (prefill == null
+            ? null
+            : (prefill.kind == 'payment' ? 'retail' : _partyChannel(prefill.party)));
+    if (side == null) return _accounts;
+    final role = side == 'retail' ? 'retail_cashier' : 'wholesale_accountant';
+    return _accounts.where((a) => a.role == role).toList();
+  }
+
+  List<WholesaleSaleSummary> get _pendingReceipts => _sales
+      .where((s) => s.outstanding > 0.01 && (_side == null || _partyChannel(s.party) == _side))
+      .toList();
+
+  // The app loads retail purchase bills only, so they are hidden on the wholesale side.
+  List<PurchaseSummary> get _pendingPayments => _side == 'wholesale'
+      ? []
+      : _purchases.where((p) => p.outstanding > 0.01).toList();
 
   // ──────────────────────────────────────────────────────────────
   // Entries filter: type + single date + text search
@@ -137,7 +185,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           editing: editing,
           prefill: prefill,
           parties: _parties,
-          accounts: _accounts,
+          accounts: _accountsFor(editing, prefill),
         ),
       ),
     );
@@ -157,7 +205,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           narration: result['narration'],
         );
       } else {
-        final queued = await VoucherService.createVoucher(
+        final voucherId = await VoucherService.createVoucher(
           // Settling a bill needs the server straight after, so it can't wait as a draft.
           allowDraft: prefill == null || prefill.id.isEmpty,
           type: type,
@@ -169,15 +217,16 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           refNo: result['refNo'],
           narration: result['narration'],
         );
-        queuedFlag = queued;
+        queuedFlag = voucherId == null;
 
-        if (!queued && prefill != null && prefill.id.isNotEmpty) {
+        if (voucherId != null && prefill != null && prefill.id.isNotEmpty) {
           try {
-            if (type == 'receipt') {
-              await SalesService.applyAmountToSale(prefill.id, savedAmount);
-            } else {
-              await PurchaseService.applyAmountToPurchase(prefill.id, savedAmount);
-            }
+            final applied = await VoucherService.applyToBill(
+              voucherId: voucherId,
+              kind: type == 'receipt' ? 'sale' : 'rp',
+              billId: prefill.id,
+            );
+            if (applied <= 0) throw Exception('nothing was left to apply');
           } catch (e) {
             if (!mounted) return;
             ScaffoldMessenger.of(context).showSnackBar(
@@ -296,10 +345,10 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
       builder: (_) => AlertDialog(
         title: const Text('Settle this entry?'),
         content: Text(
-          'This will delete the ${isReceipt ? "receipt" : "payment"} of '
+          'This will cancel the ${isReceipt ? "receipt" : "payment"} of '
           '${_money.format(v.amount)} for ${v.party.isEmpty ? "this party" : v.party}. '
           '${isReceipt ? "The money will be taken back out of the account" : "The money will be added back to the account"} '
-          "and the party's balance will be reversed. This cannot be undone.",
+          "and the party's balance will be reversed. The record is kept as cancelled.",
         ),
         actions: [
           TextButton(
@@ -309,14 +358,14 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           FilledButton(
             onPressed: () => Navigator.pop(context, true),
             style: FilledButton.styleFrom(backgroundColor: AppColors.danger),
-            child: const Text('Settle & Delete'),
+            child: const Text('Settle'),
           ),
         ],
       ),
     );
     if (ok != true || !mounted) return;
     try {
-      await VoucherService.deleteVoucher(v.id);
+      await VoucherService.cancelVoucher(v.id);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Entry settled')),
@@ -435,27 +484,35 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
         title: const Text('Receipts & Payments'),
         actions: [
           IconButton(icon: const Icon(Icons.account_balance_wallet_outlined), tooltip: 'Cash & Bank', onPressed: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const CashBankScreen()))),
-          IconButton.filledTonal(
-            icon: const Icon(Icons.receipt_long_outlined),
-            tooltip: 'New Receipt',
-            style: IconButton.styleFrom(
-              foregroundColor: AppColors.primary,
-              backgroundColor: AppColors.greenLight,
-            ),
-            onPressed: () => _openForm(type: 'receipt'),
-          ),
-          const SizedBox(width: 4),
-          IconButton.filledTonal(
-            icon: const Icon(Icons.payments_outlined),
-            tooltip: 'New Payment',
-            style: IconButton.styleFrom(
-              foregroundColor: AppColors.amber,
-              backgroundColor: AppColors.amberLight,
-            ),
-            onPressed: () => _openForm(type: 'payment'),
-          ),
-          const SizedBox(width: 8),
         ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => _openForm(type: 'receipt'),
+                  icon: const Icon(Icons.south_west_rounded, size: 18),
+                  label: const Text('New receipt'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.primary, minimumSize: const Size(0, 48)),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: () => _openForm(type: 'payment'),
+                  icon: const Icon(Icons.north_east_rounded, size: 18),
+                  label: const Text('New payment'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: AppColors.amber, minimumSize: const Size(0, 48)),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
       body: Column(
         children: [
@@ -581,6 +638,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           const SizedBox(height: 8),
           ...items.map((i) => _PendingRow(
                 item: i,
+                channel: i.isReceipt ? _partyChannel(i.party) : 'retail',
                 accent: accent,
                 money: _money.format,
                 onTap: () => _openPendingActions(i),
@@ -746,6 +804,40 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
     );
   }
 
+  Widget _totals(List<Voucher> list) {
+    var received = 0.0, paid = 0.0;
+    for (final v in list) {
+      if (v.isReceipt) {
+        received += v.amount;
+      } else {
+        paid += v.amount;
+      }
+    }
+    Widget cell(String label, double value, Color color) => Expanded(
+          child: Column(
+            children: [
+              Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+              const SizedBox(height: 4),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(_money.format(value),
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: color)),
+              ),
+            ],
+          ),
+        );
+    final net = received - paid;
+    return AppCard(
+      child: Row(
+        children: [
+          cell('Received', received, AppColors.primary),
+          cell('Paid', paid, AppColors.amber),
+          cell('Net', net, net < 0 ? AppColors.danger : AppColors.textPrimary),
+        ],
+      ),
+    );
+  }
+
   Widget _buildEntries() {
     final list = _filteredVouchers;
     final anyFilter = _vFilter != 'all' || _vDate != null;
@@ -753,6 +845,8 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
     return RefreshableList(
       onRefresh: _load,
       children: [
+        _totals(list),
+        const SizedBox(height: 12),
         SearchField(
           hint: 'Search party, ref no, or narration',
           onChanged: (v) => setState(() => _query = v),
@@ -820,6 +914,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           for (final v in list) ...[
             _VoucherTile(
               voucher: v,
+              channel: _voucherChannel(v),
               money: _money,
               canManage: _isAdmin,
               onEdit: () => _openForm(editing: v, type: v.type),
@@ -850,6 +945,33 @@ class PendingInvoice {
     required this.paid,
     required this.outstanding,
   });
+}
+
+/// Shows which side of the business a row belongs to.
+class _ChannelBadge extends StatelessWidget {
+  final String? channel; // 'retail' | 'wholesale' | null
+  const _ChannelBadge(this.channel);
+
+  @override
+  Widget build(BuildContext context) {
+    switch (channel) {
+      case 'retail':
+        return const StatusPill(
+            label: 'Retail',
+            icon: Icons.storefront_rounded,
+            fg: Color(0xFF1D4ED8),
+            bg: Color(0xFFDBEAFE));
+      case 'wholesale':
+        return const StatusPill(
+            label: 'Wholesale',
+            icon: Icons.local_shipping_rounded,
+            fg: Color(0xFF6D28D9),
+            bg: Color(0xFFEDE9FE));
+      default:
+        return const StatusPill(
+            label: 'Not set', fg: AppColors.textMuted, bg: AppColors.bgPage);
+    }
+  }
 }
 
 /// One open invoice (receipt side) or bill (payment side).
@@ -899,9 +1021,8 @@ class _PendingItem {
   }
 }
 
-/// Overdue first, then the longest-waiting (oldest) first.
+/// Longest-waiting (oldest) first, as on the web. Overdue rows keep their red label.
 int _comparePending(_PendingItem a, _PendingItem b) {
-  if (a.overdue != b.overdue) return a.overdue ? -1 : 1;
   final da = a.when, db = b.when;
   if (da == null && db == null) return 0;
   if (da == null) return 1;
@@ -1053,8 +1174,11 @@ class _PendingRow extends StatelessWidget {
   final String Function(double) money;
   final VoidCallback onTap;
 
+  final String? channel;
+
   const _PendingRow({
     required this.item,
+    required this.channel,
     required this.accent,
     required this.money,
     required this.onTap,
@@ -1092,7 +1216,9 @@ class _PendingRow extends StatelessWidget {
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: 4),
+                      _ChannelBadge(channel),
+                      const SizedBox(height: 4),
                       Text(
                         '${item.ref.isEmpty ? "(no ref)" : item.ref}  ·  ${_fmtDate(item.date)}',
                         maxLines: 1,
@@ -1168,8 +1294,11 @@ class _VoucherTile extends StatelessWidget {
   final VoidCallback onSettle;
   final VoidCallback onDelete;
 
+  final String? channel;
+
   const _VoucherTile({
     required this.voucher,
+    required this.channel,
     required this.money,
     required this.canManage,
     required this.onEdit,
@@ -1209,69 +1338,59 @@ class _VoucherTile extends StatelessWidget {
                 Text(voucher.party.isEmpty ? '(unknown party)' : voucher.party,
                     style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                     overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 2),
+                const SizedBox(height: 4),
+                _ChannelBadge(channel),
+                const SizedBox(height: 4),
                 Text(
                   '${_fmtDate(voucher.date)}  ·  ${voucher.mode}'
                   '${(voucher.refNo ?? '').isNotEmpty ? "  ·  ${voucher.refNo}" : ""}',
                   style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
                   overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 6),
-                Text(
-                  '${isReceipt ? "+" : "−"}${money.format(voucher.amount)}',
-                  style: TextStyle(
-                      fontWeight: FontWeight.w800, fontSize: 14, color: accent),
-                ),
               ],
             ),
           ),
-          if (canManage) ...[
-            const SizedBox(width: 4),
-            OutlinedButton(
-              onPressed: onSettle,
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.danger,
-                side: BorderSide(
-                    color: AppColors.danger.withValues(alpha: 0.5), width: 1.2),
-                minimumSize: const Size(0, 40),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                textStyle: const TextStyle(
-                    fontSize: 12.5, fontWeight: FontWeight.w700),
-              ),
-              child: const Text('Settle'),
-            ),
+          const SizedBox(width: 8),
+          Text(
+            '${isReceipt ? "+" : "−"}${money.format(voucher.amount)}',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: accent),
+          ),
+          if (canManage)
             PopupMenuButton<String>(
               icon: const Icon(Icons.more_vert_rounded),
               tooltip: 'More',
               onSelected: (v) {
                 if (v == 'edit') onEdit();
+                if (v == 'settle') onSettle();
                 if (v == 'delete') onDelete();
               },
               itemBuilder: (_) => const [
                 PopupMenuItem(
                   value: 'edit',
-                  child: Row(
-                    children: [
-                      Icon(Icons.edit_outlined, size: 18, color: AppColors.blue),
-                      SizedBox(width: 12),
-                      Text('Edit'),
-                    ],
-                  ),
+                  child: Row(children: [
+                    Icon(Icons.edit_outlined, size: 18, color: AppColors.blue),
+                    SizedBox(width: 12),
+                    Text('Edit'),
+                  ]),
+                ),
+                PopupMenuItem(
+                  value: 'settle',
+                  child: Row(children: [
+                    Icon(Icons.undo_rounded, size: 18, color: AppColors.amber),
+                    SizedBox(width: 12),
+                    Text('Settle (cancel entry)'),
+                  ]),
                 ),
                 PopupMenuItem(
                   value: 'delete',
-                  child: Row(
-                    children: [
-                      Icon(Icons.delete_outline,
-                          size: 18, color: AppColors.danger),
-                      SizedBox(width: 12),
-                      Text('Delete'),
-                    ],
-                  ),
+                  child: Row(children: [
+                    Icon(Icons.delete_outline, size: 18, color: AppColors.danger),
+                    SizedBox(width: 12),
+                    Text('Delete'),
+                  ]),
                 ),
               ],
             ),
-          ],
         ],
       ),
     );

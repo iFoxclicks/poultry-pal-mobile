@@ -11,6 +11,7 @@ import '../../services/driver_expense_service.dart';
 import '../../services/push_notification_service.dart';
 import '../purchase/driver_expense_entries_screen.dart';
 import '../../services/expenditure_export_service.dart';
+import '../../services/expenditure_print_service.dart';
 import '../../theme.dart';
 import '../../utils/parsing.dart';
 import '../../widgets/common.dart';
@@ -80,24 +81,33 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
   List<String> _receiptIdsOf(DriverExpense d) =>
       d.receiptIds.where((s) => s.isNotEmpty).toList();
 
-  /// Drafts linked to an expenditure row, matched by bill no.
-  ///
-  /// NOTE: if you add a `resultId` field to `DriverExpense` (and parse it in
-  /// `fromJson`), the id-based fallback below can be restored:
-  ///   for (final d in _driverDrafts) {
-  ///     if (d.resultId != null && d.resultId == e.id && seen.add(d.id)) {
-  ///       out.add(d);
-  ///     }
-  ///   }
+  /// Drafts linked to an expenditure row: by bill no, then by entry id.
   List<DriverExpense> _linkedDrafts(Expenditure e) {
     final out = <DriverExpense>[];
     final seen = <String>{};
-    if (e.billNo.isNotEmpty) {
-      for (final d in _driverDrafts) {
-        if (d.resultBillNo == e.billNo && seen.add(d.id)) out.add(d);
+    for (final d in _driverDrafts) {
+      if (e.billNo.isNotEmpty && d.resultBillNo == e.billNo && seen.add(d.id)) {
+        out.add(d);
+      }
+    }
+    for (final d in _driverDrafts) {
+      if (d.resultId.isNotEmpty && d.resultId == e.id && seen.add(d.id)) {
+        out.add(d);
       }
     }
     return out;
+  }
+
+  /// Which account paid it: current name (so renames show), else the saved one.
+  String _accountNameOf(Expenditure e) {
+    if (e.accountId.isNotEmpty) {
+      for (final a in _accounts) {
+        if (a.id == e.accountId) return a.name;
+      }
+    }
+    if (e.accountName.isNotEmpty) return e.accountName;
+    if (e.fromDriverAdvance) return 'Driver advance';
+    return '';
   }
 
   bool _hasReceipts(Expenditure e) =>
@@ -156,7 +166,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       );
       if (result == null) break; // backed out -> stays pending
       try {
-        final saved = await ExpenditureService.createWithId(
+        await ExpenditureService.createWithId(
           date: result['date'],
           head: result['head'],
           amount: result['amount'],
@@ -167,13 +177,9 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
           isWholesale: true,
           // Paid from the cash already given to the driver: no account is charged.
           fromDriverAdvance: result['fromDriverAdvance'] == true,
+          // The server closes and links the driver expense in the same request.
+          driverExpenseId: x.id,
         );
-        try {
-          await DriverExpenseService.markAdded(x.id,
-              resultId: saved.id, billNo: saved.billNo);
-        } catch (_) {
-          _toast('Saved, but the driver expense could not be marked added');
-        }
         added++;
       } catch (e) {
         _toast('Save failed: $e');
@@ -327,6 +333,16 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
     });
   }
 
+  void _stepDay(int days) {
+    final d = parseAppDate(_fromDate ?? _today) ?? DateTime.now();
+    final next = _iso(DateTime(d.year, d.month, d.day + days));
+    setState(() {
+      _fromDate = next;
+      _toDate = next;
+      _resetPaging();
+    });
+  }
+
   String get _rangeLabel {
     if (_fromDate != null && _toDate != null) {
       return _fromDate == _toDate
@@ -339,29 +355,53 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
   }
 
   // ── Excel export (exports exactly what the filters currently show) ──
-  Future<void> _export({bool share = false}) async {
-    final rows = _filtered;
-    if (rows.isEmpty) {
-      _toast('No expenses to export');
-      return;
-    }
+  String get _filterSummary {
     final parts = <String>[];
     if (_fromDate != null || _toDate != null) parts.add('Date: $_rangeLabel');
     if (_headFilter != 'all') parts.add('Head: $_headFilter');
     if (_isAdmin && _typeFilter != 'all') parts.add('Type: $_typeFilter');
     if (_query.trim().isNotEmpty) parts.add('Search: ${_query.trim()}');
     if (parts.isEmpty) parts.add('All records');
+    return parts.join('  •  ');
+  }
 
+  Future<void> _export({bool share = false}) async {
+    final rows = _filtered;
+    if (rows.isEmpty) {
+      _toast('No expenses to export');
+      return;
+    }
     setState(() => _exporting = true);
     try {
       final done = await ExpenditureExportService.exportAndShare(
         rows,
-        filterSummary: parts.join('  •  '),
+        filterSummary: _filterSummary,
+        accountNameOf: _accountNameOf,
         share: share,
       );
       if (done && !share) _toast('Saved to Downloads');
     } catch (e) {
       _toast('Export failed: $e');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Future<void> _print() async {
+    final rows = _filtered;
+    if (rows.isEmpty) {
+      _toast('No expenses to print');
+      return;
+    }
+    setState(() => _exporting = true);
+    try {
+      await ExpenditurePrintService.printReport(
+        rows,
+        filterSummary: _filterSummary,
+        accountNameOf: _accountNameOf,
+      );
+    } catch (e) {
+      _toast('Print failed: $e');
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -395,8 +435,14 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
           vendor: result['vendor'],
           notes: result['notes'],
           isWholesale: _isAdmin ? result['isWholesale'] as bool : null,
+          // Only entries that already store their account move money on edit.
+          accountId: editing.accountId.isNotEmpty ? result['accountId'] : '',
         );
-        _toast('Expense updated');
+        _toast(editing.accountId.isNotEmpty
+            ? 'Expense updated'
+            : editing.fromDriverAdvance
+                ? 'Updated. It was paid from the driver\'s advance, so no account balance changed.'
+                : 'Updated. This is an older expense, so no account balance changed.');
       } else {
         final created = await ExpenditureService.create(
           date: result['date'],
@@ -420,13 +466,14 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
   }
 
   Future<void> _confirmDelete(Expenditure e) async {
+    final account = e.accountId.isEmpty ? '' : _accountNameOf(e);
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Delete expense'),
         content: Text(
-          'Delete ${e.head} (${_money(e.amount)})? This cannot be undone. '
-          'The account balance is not changed.',
+          'Delete ${e.head} (${_money(e.amount)})? This cannot be undone.'
+          '${account.isEmpty ? '' : ' The amount goes back to $account.'}',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -541,27 +588,18 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
             )
           else
             PopupMenuButton<String>(
-              icon: const Icon(Icons.file_download_outlined),
-              tooltip: 'Export Excel',
+              icon: const Icon(Icons.more_vert_rounded),
+              tooltip: 'Print and export',
               enabled: !_loading,
-              onSelected: (v) => _export(share: v == 'share'),
-              itemBuilder: (_) => const [
-                PopupMenuItem(
-                  value: 'save',
-                  child: Row(children: [
-                    Icon(Icons.download_rounded, size: 18),
-                    SizedBox(width: 12),
-                    Text('Download Excel'),
-                  ]),
-                ),
-                PopupMenuItem(
-                  value: 'share',
-                  child: Row(children: [
-                    Icon(Icons.share_outlined, size: 18),
-                    SizedBox(width: 12),
-                    Text('Share Excel'),
-                  ]),
-                ),
+              onSelected: (v) {
+                if (v == 'print') _print();
+                if (v == 'save') _export();
+                if (v == 'share') _export(share: true);
+              },
+              itemBuilder: (_) => [
+                _menuItem('print', Icons.print_outlined, 'Print'),
+                _menuItem('save', Icons.download_rounded, 'Download Excel'),
+                _menuItem('share', Icons.share_outlined, 'Share Excel'),
               ],
             ),
           const SizedBox(width: 8),
@@ -577,6 +615,16 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       ),
     );
   }
+
+  PopupMenuItem<String> _menuItem(String value, IconData icon, String label) =>
+      PopupMenuItem(
+        value: value,
+        child: Row(children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 12),
+          Text(label),
+        ]),
+      );
 
   Widget _buildBody() {
     if (_loading && _expenses.isEmpty) {
@@ -603,10 +651,6 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
       children: [
         _totalCard(forDate),
-        if (_isAdmin) ...[
-          const SizedBox(height: 10),
-          _splitRow(forDate),
-        ],
         const SizedBox(height: 14),
         SearchField(
           hint: 'Search head, vendor, bill no or notes',
@@ -617,6 +661,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
         ),
         const SizedBox(height: 10),
         _dateRow(),
+        if (_fromDate != null || _toDate != null) _allDatesButton(),
         const SizedBox(height: 10),
         _headRow(),
         if (_isAdmin) ...[
@@ -675,76 +720,24 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
   }
 
   Widget _totalCard(List<Expenditure> forDate) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.amber,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
-        boxShadow: AppShadow.tinted(AppColors.amber),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _rangeLabel.isNotEmpty
-                      ? 'Total Expenses — $_rangeLabel'
-                      : 'Total Expenses',
-                  style: const TextStyle(color: Colors.white70, fontSize: 12),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  _money(_sum(forDate)),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Icon(Icons.trending_up_rounded, color: Colors.white54, size: 30),
-        ],
-      ),
-    );
-  }
-
-  Widget _splitRow(List<Expenditure> forDate) {
-    final wholesale = _sum(forDate.where((e) => e.isWholesale));
-    final retail = _sum(forDate.where((e) => !e.isWholesale));
-    Widget cell(String label, double v, Color accent, Color tint, IconData icon) {
-      return Expanded(
-        child: AppCard(
-          padding: const EdgeInsets.all(12),
+    Widget split(String label, double v, IconData icon) => Expanded(
           child: Row(
             children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: tint,
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                ),
-                child: Icon(icon, size: 17, color: accent),
-              ),
-              const SizedBox(width: 10),
+              Icon(icon, size: 16, color: Colors.white70),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(label,
-                        style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
-                    const SizedBox(height: 2),
+                        style: const TextStyle(color: Colors.white70, fontSize: 11)),
                     Text(
                       _money(v),
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
+                      style: const TextStyle(
+                        color: Colors.white,
                         fontSize: 14,
-                        fontWeight: FontWeight.w800,
-                        color: accent,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                   ],
@@ -752,18 +745,54 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
               ),
             ],
           ),
-        ),
-      );
-    }
+        );
 
-    return Row(
-      children: [
-        cell('Wholesale', wholesale, AppColors.indigo, AppColors.indigoLight,
-            Icons.account_balance_rounded),
-        const SizedBox(width: 10),
-        cell('Retail', retail, AppColors.primary, AppColors.primaryLight,
-            Icons.payments_rounded),
-      ],
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [AppColors.warning, AppColors.amber],
+        ),
+        borderRadius: BorderRadius.circular(AppRadius.xl),
+        boxShadow: AppShadow.tinted(AppColors.amber),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            _rangeLabel.isNotEmpty
+                ? 'Total Expenses — $_rangeLabel'
+                : 'Total Expenses',
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _money(_sum(forDate)),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 30,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          if (_isAdmin) ...[
+            const Divider(color: Colors.white24, height: 22),
+            Row(
+              children: [
+                split('Wholesale', _sum(forDate.where((e) => e.isWholesale)),
+                    Icons.account_balance_rounded),
+                const SizedBox(width: 12),
+                split('Retail', _sum(forDate.where((e) => !e.isWholesale)),
+                    Icons.payments_rounded),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -780,48 +809,60 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: Border.all(color: AppColors.border),
             ),
-            child: Row(
-              children: [
-                const Icon(Icons.calendar_today_rounded,
-                    size: 14, color: AppColors.textMuted),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    iso != null ? _display(iso) : label,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: iso != null ? AppColors.textPrimary : AppColors.textMuted,
-                    ),
-                  ),
-                ),
-              ],
+            alignment: Alignment.center,
+            child: Text(
+              iso != null ? _display(iso) : label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: iso != null ? AppColors.textPrimary : AppColors.textMuted,
+              ),
             ),
           ),
         ),
       );
     }
 
+    // Arrows step one day at a time (like the web page). They are off while
+    // a multi-day range is selected.
+    final singleDay = _fromDate == _toDate;
+    Widget arrow(IconData icon, String tip, int days, bool enabled) => IconButton(
+          tooltip: tip,
+          icon: Icon(icon),
+          visualDensity: VisualDensity.compact,
+          onPressed: enabled ? () => _stepDay(days) : null,
+        );
+
     return Row(
       children: [
+        arrow(Icons.chevron_left_rounded, 'Previous day', -1, singleDay),
         box('From date', _fromDate, _pickFrom),
         const SizedBox(width: 8),
         box('To date', _toDate, _pickTo),
-        if (_fromDate != null || _toDate != null)
-          IconButton(
-            tooltip: 'Clear dates',
-            icon: const Icon(Icons.close_rounded, color: AppColors.danger),
-            onPressed: () => setState(() {
-              _fromDate = null;
-              _toDate = null;
-              _resetPaging();
-            }),
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-          ),
+        arrow(Icons.chevron_right_rounded, 'Next day', 1,
+            singleDay && _fromDate != null && _fromDate!.compareTo(_today) < 0),
       ],
     );
   }
+
+  Widget _allDatesButton() => Align(
+        alignment: Alignment.centerRight,
+        child: TextButton.icon(
+          onPressed: () => setState(() {
+            _fromDate = null;
+            _toDate = null;
+            _resetPaging();
+          }),
+          icon: const Icon(Icons.close_rounded, size: 14),
+          label: const Text('All dates'),
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.danger,
+            visualDensity: VisualDensity.compact,
+          ),
+        ),
+      );
 
   Widget _headRow() {
     // Heads that actually appear in data are covered by the heads master.
@@ -907,6 +948,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       for (final e in shown) ...[
         _ExpenseTile(
           expense: e,
+          accountName: _accountNameOf(e),
           money: _money,
           dateLabel: _display(e.dayKey),
           showType: _isAdmin,
@@ -988,6 +1030,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
                       for (final e in map[day]!) ...[
                         _ExpenseTile(
                           expense: e,
+                          accountName: _accountNameOf(e),
                           money: _money,
                           dateLabel: _display(e.dayKey),
                           showType: _isAdmin,
@@ -1148,6 +1191,7 @@ class _ReceiptPhotoState extends State<_ReceiptPhoto> {
 // ──────────────────────────────────────────────────────────────────
 class _ExpenseTile extends StatelessWidget {
   final Expenditure expense;
+  final String accountName;
   final String Function(double) money;
   final String dateLabel;
   final bool showType;
@@ -1159,6 +1203,7 @@ class _ExpenseTile extends StatelessWidget {
 
   const _ExpenseTile({
     required this.expense,
+    required this.accountName,
     required this.money,
     required this.dateLabel,
     required this.showType,
@@ -1169,146 +1214,179 @@ class _ExpenseTile extends StatelessWidget {
     this.onNote,
   });
 
-  @override
-  Widget build(BuildContext context) {
-    final e = expense;
-    final meta = <String>[
-      dateLabel,
-      e.mode,
-      if (e.vendor.isNotEmpty) e.vendor,
-      if (e.billNo.isNotEmpty) e.billNo,
-    ].join('  ·  ');
-
-    final content = Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          width: 40,
-          height: 40,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: AppColors.amberLight,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-          ),
-          child: const Icon(Icons.north_east_rounded, color: AppColors.amber, size: 20),
+  Widget _chip(IconData? icon, String text, Color fg, Color bg) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      e.head.isEmpty ? '(no head)' : e.head,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                    ),
-                  ),
-                  if (showType) ...[
-                    const SizedBox(width: 6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1.5),
-                      decoration: BoxDecoration(
-                        color: e.isWholesale ? AppColors.indigoLight : AppColors.primaryLight,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                      child: Text(
-                        e.isWholesale ? 'Wholesale' : 'Retail',
-                        style: TextStyle(
-                          fontSize: 9.5,
-                          fontWeight: FontWeight.w700,
-                          color: e.isWholesale ? AppColors.indigo : AppColors.primary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                meta,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
-              ),
-              if (e.notes.isNotEmpty || hasReceipts) ...[
-                const SizedBox(height: 4),
-                InkWell(
-                  onTap: onNote,
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            e.notes.isNotEmpty ? e.notes : 'Receipt attached',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11.5,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        if (hasReceipts) ...[
-                          const Icon(Icons.receipt_long_outlined,
-                              size: 14, color: AppColors.primary),
-                          const SizedBox(width: 4),
-                        ],
-                        const Icon(Icons.visibility_outlined,
-                            size: 14, color: AppColors.primary),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 6),
-              Text(
-                money(e.amount),
-                style: const TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 14,
-                  color: AppColors.danger,
-                ),
-              ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 12, color: fg),
+              const SizedBox(width: 4),
             ],
-          ),
-        ),
-        const SizedBox(width: 4),
-        PopupMenuButton<String>(
-          icon: const Icon(Icons.more_vert_rounded),
-          tooltip: 'More',
-          onSelected: (v) {
-            if (v == 'edit') onEdit();
-            if (v == 'delete') onDelete();
-          },
-          itemBuilder: (_) => const [
-            PopupMenuItem(
-              value: 'edit',
-              child: Row(
-                children: [
-                  Icon(Icons.edit_outlined, size: 18, color: AppColors.blue),
-                  SizedBox(width: 12),
-                  Text('Edit expense'),
-                ],
-              ),
-            ),
-            PopupMenuItem(
-              value: 'delete',
-              child: Row(
-                children: [
-                  Icon(Icons.delete_outline, size: 18, color: AppColors.danger),
-                  SizedBox(width: 12),
-                  Text('Delete expense'),
-                ],
+            Flexible(
+              child: Text(
+                text,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: fg),
               ),
             ),
           ],
         ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final e = expense;
+    final meta = <String>[
+      if (!flat) dateLabel,
+      if (e.vendor.isNotEmpty) e.vendor,
+      if (e.billNo.isNotEmpty) e.billNo,
+    ].join('  ·  ');
+    final paidBy = accountName.isEmpty ? e.mode : '${e.mode} · $accountName';
+    // Cards inside a day group sit on white, so they use the page tint.
+    final chipBg = flat ? Colors.white : AppColors.bgPage;
+
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: AppColors.amberLight,
+                borderRadius: BorderRadius.circular(AppRadius.md),
+              ),
+              child: Text(
+                e.head.isEmpty ? '?' : e.head.characters.first.toUpperCase(),
+                style: const TextStyle(
+                  color: AppColors.amber,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    e.head.isEmpty ? '(no head)' : e.head,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                  ),
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              money(e.amount),
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontSize: 15,
+                color: AppColors.danger,
+              ),
+            ),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded, size: 20),
+              tooltip: 'More',
+              padding: EdgeInsets.zero,
+              onSelected: (v) {
+                if (v == 'edit') onEdit();
+                if (v == 'delete') onDelete();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: 'edit',
+                  child: Row(
+                    children: [
+                      Icon(Icons.edit_outlined, size: 18, color: AppColors.blue),
+                      SizedBox(width: 12),
+                      Text('Edit expense'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'delete',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_outline, size: 18, color: AppColors.danger),
+                      SizedBox(width: 12),
+                      Text('Delete expense'),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _chip(
+              e.mode == 'Cash'
+                  ? Icons.account_balance_wallet_outlined
+                  : Icons.account_balance_outlined,
+              paidBy,
+              AppColors.textSecondary,
+              chipBg,
+            ),
+            if (showType)
+              _chip(
+                null,
+                e.isWholesale ? 'Wholesale' : 'Retail',
+                e.isWholesale ? AppColors.indigo : AppColors.primary,
+                e.isWholesale ? AppColors.indigoLight : AppColors.primaryLight,
+              ),
+          ],
+        ),
+        if (e.notes.isNotEmpty || hasReceipts)
+          InkWell(
+            onTap: onNote,
+            borderRadius: BorderRadius.circular(AppRadius.sm),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 8, bottom: 2),
+              child: Row(
+                children: [
+                  Icon(
+                    hasReceipts ? Icons.receipt_long_outlined : Icons.sticky_note_2_outlined,
+                    size: 14,
+                    color: AppColors.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      e.notes.isNotEmpty ? e.notes : 'Receipt attached',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                    ),
+                  ),
+                  const Icon(Icons.visibility_outlined, size: 14, color: AppColors.primary),
+                ],
+              ),
+            ),
+          ),
       ],
     );
 
@@ -1376,8 +1454,7 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
   String _vendor = ''; // '' = none
   bool _addingVendor = false;
   bool _addingAccount = false;
-  String _newAccType = 'bank'; // 'cash' | 'bank'
-  int _accountKey = 0; // bumped to rebuild the account dropdown
+  String _newAccType = 'cash'; // 'cash' | 'bank'
   String? _accountId;
   late bool _isWholesale;
 
@@ -1385,6 +1462,60 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
   int _headKey = 0;
 
   bool get _isEdit => widget.editing != null;
+
+  /// An older / driver-advance entry that never charged an account.
+  bool get _legacyEdit => _isEdit && widget.editing!.accountId.isEmpty;
+
+  /// Admin sees every account, so offer only the chosen channel's ones (plus
+  /// shared accounts), the channel's own first.
+  List<Account> get _channelAccounts {
+    if (!widget.isAdmin) return widget.accounts;
+    final want = _isWholesale ? 'wholesale_accountant' : 'retail_cashier';
+    final other = _isWholesale ? 'retail_cashier' : 'wholesale_accountant';
+    final list = widget.accounts.where((a) => a.role != other);
+    return [
+      ...list.where((a) => a.role == want),
+      ...list.where((a) => a.role != want),
+    ];
+  }
+
+  Account? get _selectedAccount {
+    for (final a in widget.accounts) {
+      if (a.id == _accountId) return a;
+    }
+    return null;
+  }
+
+  void _selectDefaultAccount() {
+    final list = _channelAccounts;
+    _accountId = list.isEmpty ? null : list.first.id;
+  }
+
+  Future<void> _openAccountPicker() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _AccountPickerSheet(
+        accounts: _channelAccounts,
+        selected: _accountId,
+        addNewValue: _addNew,
+        allowNew: !_isEdit,
+      ),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (picked == _addNew) {
+        _addingAccount = true;
+        _accountId = null;
+        _newAccName.clear();
+        _newAccBalance.clear();
+        _newAccType = 'cash';
+      } else {
+        _accountId = picked;
+      }
+    });
+  }
 
   static String _isoFromDate(DateTime d) =>
       '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
@@ -1433,13 +1564,15 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       _head = dx.head.isNotEmpty ? dx.head : (widget.heads.isNotEmpty ? widget.heads.first : null);
       _vendor = dx.vendorName;
     } else if (widget.heads.isNotEmpty) {
-      _head = widget.heads.first;
+      _head = widget.heads.contains('Labour') ? 'Labour' : widget.heads.first;
     }
 
     _vendorCtrl = TextEditingController(text: _vendor);
 
-    if (!_isEdit && widget.accounts.isNotEmpty) {
-      _accountId = widget.accounts.first.id;
+    if (e == null) {
+      _selectDefaultAccount();
+    } else if (e.accountId.isNotEmpty) {
+      _accountId = e.accountId;
     }
   }
 
@@ -1599,6 +1732,11 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
           return;
         }
       }
+    }
+
+    if (_isEdit && !_legacyEdit && _selectedAccount == null) {
+      _msg('Please select a valid account');
+      return;
     }
 
     Navigator.pop(context, {
@@ -1778,7 +1916,14 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
-            ] else if (!_isEdit) ...[
+            ] else if (_legacyEdit) ...[
+              _label('Account'),
+              Text(
+                'Not charged to an account (${widget.editing!.mode}). Editing will not change any balance.',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+            ] else ...[
               _label('Account'),
               if (_addingAccount) ...[
                 TextField(
@@ -1814,10 +1959,8 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                       _addingAccount = false;
                       _newAccName.clear();
                       _newAccBalance.clear();
-                      _newAccType = 'bank';
-                      _accountId =
-                          widget.accounts.isNotEmpty ? widget.accounts.first.id : null;
-                      _accountKey++;
+                      _newAccType = 'cash';
+                      _selectDefaultAccount();
                     }),
                     icon: const Icon(Icons.close_rounded, size: 16),
                     label: const Text('Pick an existing account'),
@@ -1829,40 +1972,20 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                   ),
                 ),
               ] else
-                DropdownButtonFormField<String>(
-                  key: ValueKey('account-$_accountKey'),
-                  initialValue: _accountId,
-                  isExpanded: true,
-                  hint: Text(widget.accounts.isEmpty ? 'No accounts available' : 'Select account'),
-                  items: [
-                    ...widget.accounts.map((a) => DropdownMenuItem(
-                          value: a.id,
-                          child: Text(
-                            '${a.displayLabel} — ₹${a.balance.toStringAsFixed(0)}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        )),
-                    const DropdownMenuItem(
-                      value: _addNew,
-                      child: Text('+ Add New Account',
-                          style: TextStyle(
-                              color: AppColors.primary, fontWeight: FontWeight.w600)),
+                InkWell(
+                  onTap: _openAccountPicker,
+                  borderRadius: BorderRadius.circular(AppRadius.md),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      suffixIcon: Icon(Icons.expand_more_rounded),
                     ),
-                  ],
-                  onChanged: (v) {
-                    if (v == _addNew) {
-                      setState(() {
-                        _addingAccount = true;
-                        _accountId = null;
-                        _newAccName.clear();
-                        _newAccBalance.clear();
-                        _newAccType = 'bank';
-                      });
-                      return;
-                    }
-                    setState(() => _accountId = v);
-                  },
-                  decoration: const InputDecoration(),
+                    child: Text(
+                      _selectedAccount == null
+                          ? 'Select account'
+                          : '${_selectedAccount!.displayLabel} — ${_rupees(_selectedAccount!.balance)}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ),
               const SizedBox(height: 12),
             ],
@@ -1938,7 +2061,11 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
                       SegmentOption(value: false, label: 'Retail'),
                       SegmentOption(value: true, label: 'Wholesale'),
                     ],
-                    onChanged: (v) => setState(() => _isWholesale = v),
+                    onChanged: (v) => setState(() {
+                      if (v == _isWholesale) return;
+                      _isWholesale = v;
+                      if (!_legacyEdit && !_addingAccount) _selectDefaultAccount();
+                    }),
                   ),
                 ),
               ),
@@ -1989,6 +2116,9 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       ),
     );
   }
+
+  static String _rupees(double v) =>
+      NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2).format(v);
 
   Widget _label(String text) => Padding(
         padding: const EdgeInsets.only(bottom: 6),
@@ -2107,6 +2237,103 @@ class _VendorPickerSheetState extends State<_VendorPickerSheet> {
             ],
           );
         },
+      ),
+    );
+  }
+}
+
+// ──────────────────────────────────────────────────────────────────
+// Searchable account picker (bottom sheet)
+// ──────────────────────────────────────────────────────────────────
+class _AccountPickerSheet extends StatefulWidget {
+  final List<Account> accounts;
+  final String? selected;
+  final String addNewValue;
+  final bool allowNew;
+
+  const _AccountPickerSheet({
+    required this.accounts,
+    required this.selected,
+    required this.addNewValue,
+    required this.allowNew,
+  });
+
+  @override
+  State<_AccountPickerSheet> createState() => _AccountPickerSheetState();
+}
+
+class _AccountPickerSheetState extends State<_AccountPickerSheet> {
+  String _q = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _q.trim().toLowerCase();
+    final list = widget.accounts
+        .where((a) => a.name.toLowerCase().contains(q))
+        .toList();
+    final money = NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 2);
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      child: SizedBox(
+        height: MediaQuery.of(context).size.height * 0.55,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: TextField(
+                decoration: const InputDecoration(
+                  hintText: 'Search accounts',
+                  prefixIcon: Icon(Icons.search_rounded, size: 20),
+                  isDense: true,
+                ),
+                onChanged: (v) => setState(() => _q = v),
+              ),
+            ),
+            Expanded(
+              child: list.isEmpty
+                  ? const Center(
+                      child: Text('No accounts found',
+                          style: TextStyle(color: AppColors.textMuted)),
+                    )
+                  : ListView(
+                      children: [
+                        for (final a in list)
+                          ListTile(
+                            leading: Icon(a.isBank
+                                ? Icons.account_balance_outlined
+                                : Icons.account_balance_wallet_outlined),
+                            title: Text(a.name, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(a.isBank ? 'Bank' : 'Cash'),
+                            trailing: Text(
+                              money.format(a.balance),
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: a.balance < 0
+                                    ? AppColors.danger
+                                    : AppColors.textSecondary,
+                              ),
+                            ),
+                            selected: a.id == widget.selected,
+                            onTap: () => Navigator.pop(context, a.id),
+                          ),
+                      ],
+                    ),
+            ),
+            if (widget.allowNew)
+              SafeArea(
+                top: false,
+                child: ListTile(
+                  leading: const Icon(Icons.add_rounded, color: AppColors.primary),
+                  title: const Text(
+                    'Add New Account',
+                    style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600),
+                  ),
+                  onTap: () => Navigator.pop(context, widget.addNewValue),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
