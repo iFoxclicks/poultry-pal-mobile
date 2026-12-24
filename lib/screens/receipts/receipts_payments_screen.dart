@@ -2,6 +2,7 @@ import 'cash_bank_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/models.dart';
 import '../../services/auth_provider.dart';
 import '../../services/data_services.dart';
@@ -421,7 +422,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
       lastDate: now,
     );
     if (picked == null) return;
-    setState(() => _vDate = picked);
+    if (mounted) setState(() => _vDate = picked);
   }
 
   Widget _dateChip({
@@ -521,15 +522,12 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Align(
                 alignment: Alignment.centerLeft,
-                child: SegmentedControl<String>(
-                  value: _scope,
-                  dense: true,
-                  options: const [
-                    SegmentOption(value: 'all', label: 'All'),
-                    SegmentOption(value: 'retail', label: 'Retail'),
-                    SegmentOption(value: 'wholesale', label: 'Wholesale'),
-                  ],
-                  onChanged: (v) {
+                child: BusinessToggle<String>(
+                         value: _scope,
+                         all: 'all',
+                         retail: 'retail',
+                         wholesale: 'wholesale',
+                         onChanged: (v) {
                     setState(() {
                       _scope = v;
                       _vouchers = [];
@@ -537,7 +535,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
                     });
                     _load();
                   },
-                ),
+                       ),
               ),
             ),
           Padding(
@@ -1484,7 +1482,7 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
       lastDate: DateTime.now(),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _dateIso = _isoFromDate(picked);
       _date.text = _displayFromIso(_dateIso);
     });

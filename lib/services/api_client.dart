@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../config.dart';
@@ -6,7 +7,9 @@ import 'token_storage.dart';
 class ApiException implements Exception {
   final String message;
   final int? statusCode;
-  ApiException(this.message, [this.statusCode]);
+  /// True for a timeout or an unreadable reply: safe to try again later.
+  final bool temporary;
+  ApiException(this.message, [this.statusCode, this.temporary = false]);
 
   @override
   String toString() => message;
@@ -61,6 +64,16 @@ class ApiClient {
     return headers;
   }
 
+  static const _readTimeout = Duration(seconds: 45);
+  static const _writeTimeout = Duration(seconds: 90);
+
+  static Future<http.Response> _limit(Future<http.Response> req, Duration limit) =>
+      req.timeout(limit,
+          onTimeout: () => throw ApiException(
+              'The server took too long to respond. Check before trying again.',
+              408,
+              true));
+
   static Future<dynamic> get(
     String path, {
     bool auth = true,
@@ -73,16 +86,20 @@ class ApiClient {
         ...queryParams,
       });
     }
-    final res = await http.get(uri, headers: await _headers(auth: auth));
+    final res = await _limit(
+        http.get(uri, headers: await _headers(auth: auth)), _readTimeout);
     return _handle(res);
   }
 
   static Future<dynamic> post(String path, Map<String, dynamic> body,
-      {bool auth = true, Duration? timeout}) async {
+      {bool auth = true, Duration? timeout, String? idempotencyKey}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
     var req = http.post(
       uri,
-      headers: await _headers(auth: auth),
+      headers: {
+        ...await _headers(auth: auth),
+        if (idempotencyKey != null) 'Idempotency-Key': idempotencyKey,
+      },
       body: jsonEncode(body),
     );
     // Used by the draft queue so a dead connection fails fast instead of hanging.
@@ -93,33 +110,41 @@ class ApiClient {
   static Future<dynamic> patch(String path, Map<String, dynamic> body,
       {bool auth = true}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
-    final res = await http.patch(
-      uri,
-      headers: await _headers(auth: auth),
-      body: jsonEncode(body),
-    );
+    final res = await _limit(
+        http.patch(uri,
+            headers: await _headers(auth: auth), body: jsonEncode(body)),
+        _writeTimeout);
     return _handle(res);
   }
 
   static Future<dynamic> put(String path, Map<String, dynamic> body,
       {bool auth = true}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
-    final res = await http.put(
-      uri,
-      headers: await _headers(auth: auth),
-      body: jsonEncode(body),
-    );
+    final res = await _limit(
+        http.put(uri,
+            headers: await _headers(auth: auth), body: jsonEncode(body)),
+        _writeTimeout);
     return _handle(res);
   }
 
   static Future<dynamic> delete(String path, {bool auth = true}) async {
     final uri = Uri.parse('${AppConfig.apiBaseUrl}$path');
-    final res = await http.delete(uri, headers: await _headers(auth: auth));
+    final res = await _limit(
+        http.delete(uri, headers: await _headers(auth: auth)), _writeTimeout);
     return _handle(res);
   }
 
   static dynamic _handle(http.Response res) {
-    final decoded = res.body.isNotEmpty ? jsonDecode(res.body) : null;
+    dynamic decoded;
+    var unreadable = false;
+    try {
+      decoded = res.body.isNotEmpty ? jsonDecode(res.body) : null;
+    } on FormatException {
+      unreadable = true; // e.g. an HTML error page from a proxy
+    }
+    if (unreadable && res.statusCode >= 200 && res.statusCode < 300) {
+      throw ApiException('Unexpected reply from the server. Please try again.', 503, true);
+    }
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return decoded;
     }
@@ -130,6 +155,6 @@ class ApiClient {
     final message = (decoded is Map && decoded['error'] != null)
         ? decoded['error'].toString()
         : 'Request failed (${res.statusCode})';
-    throw ApiException(message, res.statusCode);
+    throw ApiException(message, res.statusCode, res.statusCode == 429 || (unreadable && res.statusCode >= 500));
   }
 }

@@ -216,13 +216,16 @@ class DraftQueue {
     required Map<String, dynamic> body,
     bool allowDraft = true,
   }) async {
+    // Same id for the first try and every retry, so the server can spot a repeat.
+    final id = '${_owner ?? ''}-${DateTime.now().microsecondsSinceEpoch}';
     try {
-      final res = await ApiClient.post(path, body, timeout: allowDraft ? _sendTimeout : null);
+      final res = await ApiClient.post(path, body,
+          timeout: allowDraft ? _sendTimeout : null, idempotencyKey: id);
       return DraftReply.sent(res);
     } catch (e) {
       if (!allowDraft || !isNetworkError(e) || _owner == null) rethrow;
       final item = DraftItem(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        id: id,
         owner: _owner!,
         form: form,
         summary: summary,
@@ -247,7 +250,8 @@ class DraftQueue {
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       for (final d in mine) {
         try {
-          await ApiClient.post(d.path, d.body, timeout: _sendTimeout);
+          await ApiClient.post(d.path, d.body,
+              timeout: _sendTimeout, idempotencyKey: d.id);
           await _update((all) => all.removeWhere((x) => x.id == d.id));
           sent++;
         } on ApiException catch (e) {

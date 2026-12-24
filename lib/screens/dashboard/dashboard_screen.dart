@@ -599,10 +599,10 @@ class _HomeTabState extends State<_HomeTab> {
       _in(
         6,
         _InventorySection(
-          stock: user?.isAdmin == true ? d.stock : channelStock,
+          stock: user?.isAdmin == true && scope == 'all' ? d.stock : channelStock,
           onSeeAll: widget.onSeeStock,
           showOverview: showStockOverview,
-          showToggle: user?.isAdmin == true,
+          showToggle: user?.isAdmin == true && scope == 'all',
         ),
       ),
     ];

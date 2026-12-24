@@ -215,7 +215,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
   // ── cart ops ───────────────────────────────────────────────────
   void _addToCart(OrderItem item) {
     HapticFeedback.mediumImpact();
-    setState(() => _cart.add(item));
+    if (mounted) setState(() => _cart.add(item));
     _snack(
       'Added · ${_itemTitle(item)} · ${_itemQty(item)}',
       icon: Icons.check_circle_rounded,
@@ -1538,7 +1538,7 @@ class _BirdConfigSheetState extends State<_BirdConfigSheet> {
   void _setKg(double v) {
     final clamped = v < 0 ? 0.0 : v;
     HapticFeedback.selectionClick();
-    setState(() {
+    if (mounted) setState(() {
       _kgCtrl.text = clamped == 0 ? '' : _fmtKg(clamped);
       _kgCtrl.selection =
           TextSelection.collapsed(offset: _kgCtrl.text.length);
@@ -2120,7 +2120,7 @@ class _MyOrdersScreenState extends State<_MyOrdersScreen> {
       lastDate: DateTime.now(),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _dateFilter = _iso(picked);
     });
   }

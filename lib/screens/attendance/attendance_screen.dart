@@ -768,7 +768,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
             tooltip: 'Advances',
             icon: const Icon(Icons.account_balance_wallet_outlined),
             onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const AdvancesScreen())),
+                MaterialPageRoute(builder: (_) => AdvancesScreen(business: isAdmin ? _business : null))),
           ),
           IconButton(
             tooltip: 'Shift timing rules',

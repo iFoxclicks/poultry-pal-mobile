@@ -36,9 +36,13 @@ class OfflineQueue {
   static Future<void> refreshCounts() async => _save(await _load());
 
   /// True when [e] means "no network" (as opposed to the server refusing the entry).
-  static bool isOffline(Object e) => e is! ApiException;
+  static bool isOffline(Object e) => e is! ApiException || e.temporary;
+
+  /// One id per entry: used for the first try and every retry.
+  static String newKey() => 'drv-${DateTime.now().microsecondsSinceEpoch}';
 
   static Future<void> enqueue({
+    required String key,
     required String kind,
     required Map<String, dynamic> body,
     List<Uint8List> slips = const [],
@@ -47,7 +51,7 @@ class OfflineQueue {
   }) async {
     final items = await _load();
     items.add({
-      'id': DateTime.now().microsecondsSinceEpoch.toString(),
+      'id': key,
       'kind': kind,
       'body': body,
       'slips': [for (final s in slips) base64Encode(s)],
@@ -77,8 +81,8 @@ class OfflineQueue {
           var serverId = (it['serverId'] ?? '').toString();
           if (serverId.isEmpty) {
             serverId = kind == 'purchase'
-                ? await DriverPurchaseService.submit(body)
-                : await DriverSaleService.submit(body);
+                ? await DriverPurchaseService.submit(body, key: it['id'].toString())
+                : await DriverSaleService.submit(body, key: it['id'].toString());
             it['serverId'] = serverId;
             await _save(items);
           }

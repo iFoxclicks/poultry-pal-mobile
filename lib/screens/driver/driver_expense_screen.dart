@@ -129,7 +129,7 @@ class _DriverExpenseScreenState extends State<DriverExpenseScreen> {
       lastDate: now,
     );
     if (p != null) {
-      setState(() => _selectedDate = DateTime(p.year, p.month, p.day));
+      if (mounted) setState(() => _selectedDate = DateTime(p.year, p.month, p.day));
     }
   }
 
@@ -591,7 +591,7 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
-    if (p != null) setState(() => _date = p);
+    if (mounted && (p != null)) setState(() => _date = p);
   }
 
   String _tripLabel(DriverExpenseTrip t) =>
@@ -602,7 +602,7 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
     final labels = [none, for (final t in widget.options.trips) _tripLabel(t)];
     final v = await pickFromList(context, 'Which trip is this for?', labels);
     if (v == null) return;
-    setState(() {
+    if (mounted) setState(() {
       if (v == none) {
         _trip = null;
       } else {
@@ -633,7 +633,7 @@ class _DriverExpenseFormPageState extends State<DriverExpenseFormPage> {
 
   Future<void> _pickHead() async {
     final v = await _pickExpenseHead(context, widget.options.heads);
-    if (v != null) setState(() => _head.text = v);
+    if (mounted && (v != null)) setState(() => _head.text = v);
   }
 
   Widget _headField() {

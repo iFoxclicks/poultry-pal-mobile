@@ -7,10 +7,10 @@ class AppConfig {
   //   LAN IP, e.g. http://192.168.1.5:8080 (find it with `ipconfig`).
   // - Production: your real domain, e.g. https://erp.jegadeeshpoultry.com
   // static const String apiBaseUrl = "http://localhost:8080/api/mobile";
-  static const String apiBaseUrl = "https://poultry-pal.onrender.com/api/mobile";
+  // static const String apiBaseUrl = "https://poultry-pal.onrender.com/api/mobile";
   // Hosted demo (Render):
-//  static const String apiBaseUrl =
-//     "http://192.168.1.11:8080/api/mobile";
+ static const String apiBaseUrl =
+    "http://192.168.1.11:8080/api/mobile";
 
   static const String appName = "jegadeesh Poultry";
 

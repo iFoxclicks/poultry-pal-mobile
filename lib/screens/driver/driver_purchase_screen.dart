@@ -193,7 +193,7 @@ class _DriverPurchaseScreenState extends State<DriverPurchaseScreen> {
       lastDate: now,
     );
     if (p != null) {
-      setState(() => _selectedDate = DateTime(p.year, p.month, p.day));
+      if (mounted) setState(() => _selectedDate = DateTime(p.year, p.month, p.day));
     }
   }
 
@@ -884,19 +884,19 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
       firstDate: DateTime(2020),
       lastDate: DateTime.now(),
     );
-    if (p != null) setState(() => _date = p);
+    if (mounted && (p != null)) setState(() => _date = p);
   }
 
   Future<void> _pickVendor() async {
     final v = await pickFromList(context, 'Select vendor', widget.options.vendors);
-    if (v != null) setState(() => _vendor = v);
+    if (mounted && (v != null)) setState(() => _vendor = v);
   }
 
   Future<void> _pickItem(_DLine l) async {
     final names = widget.options.items.map((i) => i.name).toList();
     final v = await pickWithPhotos(context, 'Select item', names);
     if (v == null) return;
-    setState(() {
+    if (mounted) setState(() {
       l.item = v;
       // Same as the web: picking a stock item takes that item's unit (Kg / Piece).
       for (final o in widget.options.items) {
@@ -1044,7 +1044,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
       initialTime: (isIn ? _farmIn : _farmOut) ?? TimeOfDay.now(),
     );
     if (t == null) return;
-    setState(() {
+    if (mounted) setState(() {
       if (isIn) {
         _farmIn = t;
       } else {
@@ -1680,8 +1680,9 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
         await DriverPurchaseService.update(widget.existing!.id, body);
         entryId = widget.existing!.id;
       } else {
+        final key = OfflineQueue.newKey();
         try {
-          entryId = await DriverPurchaseService.submit(body);
+          entryId = await DriverPurchaseService.submit(body, key: key);
         } catch (e) {
           if (!OfflineQueue.isOffline(e)) rethrow;
           if (body['billNo'] == widget.options.nextBillNo) body['billNo'] = '';
@@ -1691,7 +1692,7 @@ class _DriverPurchaseFormPageState extends State<DriverPurchaseFormPage> {
               allItemSlips[i] = valid[i].slips;
             }
           }
-          await OfflineQueue.enqueue(kind: 'purchase', body: body, itemSlips: allItemSlips, odometers: {
+          await OfflineQueue.enqueue(key: key, kind: 'purchase', body: body, itemSlips: allItemSlips, odometers: {
             if (_odoStart != null) 'odo_start': _odoStart!,
             if (_odoEnd != null) 'odo_end': _odoEnd!,
           });

@@ -137,7 +137,7 @@ class _WholesaleScreenState extends State<WholesaleScreen> {
         lastDate: DateTime.now(),
       ),
     );
-    if (picked != null) setState(() => _dateFilter = picked);
+    if (mounted && (picked != null)) setState(() => _dateFilter = picked);
   }
 
   List<WholesaleEntry> get _filtered {

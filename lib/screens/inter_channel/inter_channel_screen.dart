@@ -150,7 +150,7 @@ class _InterChannelScreenState extends State<InterChannelScreen> {
       builder: (_) => _AcceptSheet(draft: d),
     );
     if (result == null) return;
-    setState(() => _busyId = d.id);
+    if (mounted) setState(() => _busyId = d.id);
     try {
       final inv = await InterChannelService.accept(d.id,
           accountId: result.accountId, invoice: result.invoice);
@@ -204,7 +204,7 @@ class _InterChannelScreenState extends State<InterChannelScreen> {
     final reason = ctrl.text;
     ctrl.dispose();
     if (ok != true) return;
-    setState(() => _busyId = d.id);
+    if (mounted) setState(() => _busyId = d.id);
     try {
       await InterChannelService.reject(d.id, reason: reason);
       _snack('Entry rejected');

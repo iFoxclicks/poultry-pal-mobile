@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/models.dart';
 import '../../services/api_client.dart';
 import '../../services/data_services.dart';
@@ -329,14 +330,11 @@ class _ReportsScreenState extends State<ReportsScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (showScopeToggle) ...[
-                  SegmentedControl<_Scope>(
+                  BusinessToggle<_Scope>(
                     value: _scope,
-                    dense: true,
-                    options: const [
-                      SegmentOption(value: _Scope.all, label: 'All'),
-                      SegmentOption(value: _Scope.retail, label: 'Retail'),
-                      SegmentOption(value: _Scope.wholesale, label: 'Wholesale'),
-                    ],
+                    all: _Scope.all,
+                    retail: _Scope.retail,
+                    wholesale: _Scope.wholesale,
                     onChanged: (v) => setState(() {
                       _scope = v;
                       // "Pending" only exists for wholesale, so drop it on Retail.

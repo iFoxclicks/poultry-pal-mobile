@@ -64,7 +64,7 @@ class SectionLabel extends StatelessWidget {
       children: [
         Flexible(
           child: Text(
-            text.toUpperCase(),
+            text,
             overflow: TextOverflow.ellipsis,
             style: AppText.sectionLabel,
           ),
@@ -309,7 +309,9 @@ class SegmentedControl<T> extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         border: Border.all(color: AppColors.border),
       ),
-      child: Row(
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
         mainAxisSize: MainAxisSize.min,
         children: options.map((opt) {
           final active = opt.value == value;
@@ -320,7 +322,7 @@ class SegmentedControl<T> extends StatelessWidget {
               curve: Curves.easeOut,
               padding: EdgeInsets.symmetric(
                 horizontal: dense ? 12 : 16,
-                vertical: dense ? 5 : 9,
+                vertical: dense ? 8 : 10,
               ),
               decoration: BoxDecoration(
                 color: active ? accent : Colors.transparent,
@@ -351,6 +353,7 @@ class SegmentedControl<T> extends StatelessWidget {
             ),
           );
         }).toList(),
+        ),
       ),
     );
   }
@@ -378,6 +381,7 @@ class RefreshableList extends StatelessWidget {
       backgroundColor: Colors.white,
       child: ListView(
         padding: padding,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         physics: const AlwaysScrollableScrollPhysics(),
         children: children,
       ),
@@ -467,7 +471,7 @@ class FilterChipRow<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 36,
+      height: 40,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: options.length,
@@ -575,7 +579,7 @@ class _CustomDateRangePickerState extends State<CustomDateRangePicker> {
       locale: const Locale('en', 'GB'),
     );
     if (picked != null) {
-      setState(() {
+      if (mounted) setState(() {
         _startDate = picked;
         _startController.text = _formatDate(picked);
       });
@@ -591,7 +595,7 @@ class _CustomDateRangePickerState extends State<CustomDateRangePicker> {
       locale: const Locale('en', 'GB'),
     );
     if (picked != null) {
-      setState(() {
+      if (mounted) setState(() {
         _endDate = picked;
         _endController.text = _formatDate(picked);
       });

@@ -85,7 +85,7 @@ class _ProofDialogState extends State<_ProofDialog> {
                 ],
                 selected: {_kind},
                 onSelectionChanged: (s) {
-                  setState(() => _kind = s.first);
+                  if (mounted) setState(() => _kind = s.first);
                   _load();
                 },
               ),

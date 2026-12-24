@@ -120,7 +120,7 @@ class _GroupMasterScreenState extends State<GroupMasterScreen> {
       builder: (_) => _PartyPicker(parties: _data.parties, selected: _party),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _party = picked.isEmpty ? null : picked;
       _slot = 'all';
       _query = '';

@@ -12,9 +12,9 @@ class DriverSaleService {
       final res = await ApiClient.get('/driver-sales');
       await OfflineStore.write('cache_driver_sales', res);
       return DriverSaleList.fromJson(res);
-    } on ApiException {
-      rethrow;
-    } catch (_) {
+    } catch (e) {
+      // A real server refusal is passed on; a timeout still uses the cache.
+      if (e is ApiException && !e.temporary) rethrow;
       // No network: reuse the last list + dropdown options so the form still opens.
       final cached = await OfflineStore.read('cache_driver_sales');
       if (cached == null) rethrow;
@@ -23,8 +23,8 @@ class DriverSaleService {
   }
 
   /// Driver: submit a new delivery entry.
-  static Future<String> submit(Map<String, dynamic> body) async {
-    final res = await ApiClient.post('/driver-sales', body);
+  static Future<String> submit(Map<String, dynamic> body, {String? key}) async {
+    final res = await ApiClient.post('/driver-sales', body, idempotencyKey: key);
     return res is Map ? (res['id'] ?? '').toString() : '';
   }
 

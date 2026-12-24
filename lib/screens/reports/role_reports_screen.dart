@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/daily_report.dart';
 import '../../models/models.dart';
 import '../../services/api_client.dart';
@@ -1150,20 +1151,17 @@ class _RoleReportsScreenState extends State<RoleReportsScreen> {
                   if (_isAdmin) ...[
                     Align(
                       alignment: Alignment.centerLeft,
-                      child: SegmentedControl<_Scope>(
-                        value: _scope,
-                        dense: true,
-                        options: const [
-                          SegmentOption(value: _Scope.all, label: 'All'),
-                          SegmentOption(value: _Scope.retail, label: 'Retail'),
-                          SegmentOption(value: _Scope.wholesale, label: 'Wholesale'),
-                        ],
-                        onChanged: (v) {
+                      child: BusinessToggle<_Scope>(
+                               value: _scope,
+                               all: _Scope.all,
+                               retail: _Scope.retail,
+                               wholesale: _Scope.wholesale,
+                               onChanged: (v) {
                           if (v == _scope) return;
                           setState(() => _scope = v);
                           _reloadDaily();
                         },
-                      ),
+                             ),
                     ),
                     const SizedBox(height: 10),
                   ],

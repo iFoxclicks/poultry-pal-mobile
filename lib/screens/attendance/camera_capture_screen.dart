@@ -46,7 +46,7 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen> with WidgetsB
     try {
       final cameras = await availableCameras();
       if (cameras.isEmpty) {
-        setState(() => _error = 'No camera found on this phone.');
+        if (mounted) setState(() => _error = 'No camera found on this phone.');
         return;
       }
       final cam = cameras.firstWhere(
@@ -64,7 +64,7 @@ class _CameraCaptureScreenState extends State<CameraCaptureScreen> with WidgetsB
         await controller.dispose();
         return;
       }
-      setState(() => _controller = controller);
+      if (mounted) setState(() => _controller = controller);
     } on CameraException catch (e) {
       if (!mounted) return;
       setState(() {

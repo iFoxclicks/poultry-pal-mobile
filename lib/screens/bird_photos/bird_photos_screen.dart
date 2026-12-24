@@ -79,7 +79,7 @@ class _BirdPhotosScreenState extends State<BirdPhotosScreen> {
       );
       if (f == null) return;
       final bytes = await f.readAsBytes();
-      setState(() => _busy = name);
+      if (mounted) setState(() => _busy = name);
       await BirdImageService.save(name, base64Encode(bytes));
       if (!mounted) return;
       setState(() {

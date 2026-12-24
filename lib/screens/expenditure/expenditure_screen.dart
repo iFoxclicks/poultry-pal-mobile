@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/driver_expense_models.dart';
 import '../../models/models.dart';
 import '../../services/auth_provider.dart';
@@ -308,7 +309,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       helpText: 'From date',
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _fromDate = _iso(picked);
       // keep the range valid
       if (_toDate != null && _toDate!.compareTo(_fromDate!) < 0) _toDate = _fromDate;
@@ -326,7 +327,7 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
       helpText: 'To date',
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _toDate = _iso(picked);
       if (_fromDate != null && _fromDate!.compareTo(_toDate!) > 0) _fromDate = _toDate;
       _resetPaging();
@@ -666,13 +667,11 @@ class _ExpenditureScreenState extends State<ExpenditureScreen> {
         _headRow(),
         if (_isAdmin) ...[
           const SizedBox(height: 10),
-          FilterChipRow<String>(
+          BusinessToggle<String>(
             value: _typeFilter,
-            options: const [
-              SegmentOption(value: 'all', label: 'All types'),
-              SegmentOption(value: 'retail', label: 'Retail'),
-              SegmentOption(value: 'wholesale', label: 'Wholesale'),
-            ],
+            all: 'all',
+            retail: 'retail',
+            wholesale: 'wholesale',
             onChanged: (v) => setState(() {
               _typeFilter = v;
               _resetPaging();
@@ -1628,7 +1627,7 @@ class _ExpenseFormPageState extends State<ExpenseFormPage> {
       lastDate: DateTime.now(),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _dateIso = _isoFromDate(picked);
       _date.text = _displayFromIso(_dateIso);
     });

@@ -130,9 +130,8 @@ class AppText {
 
   /// Web `.section-label`: 12px, 600, uppercase, 1px tracking, secondary.
   static const sectionLabel = TextStyle(
-    fontSize: 11,
+    fontSize: 13.5,
     fontWeight: FontWeight.w700,
-    letterSpacing: 1,
     color: AppColors.textSecondary,
   );
 
@@ -262,6 +261,30 @@ ThemeData buildAppTheme() {
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
     ),
+    floatingActionButtonTheme: FloatingActionButtonThemeData(
+      backgroundColor: AppColors.primary,
+      foregroundColor: Colors.white,
+      elevation: 3,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+      ),
+    ),
+    listTileTheme: const ListTileThemeData(
+      contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      minVerticalPadding: 10,
+      iconColor: AppColors.textSecondary,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+    ),
+    datePickerTheme: const DatePickerThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+    ),
     dividerTheme: const DividerThemeData(color: AppColors.border, thickness: 1),
     navigationBarTheme: NavigationBarThemeData(
       backgroundColor: Colors.white,
@@ -319,6 +342,11 @@ ThemeData buildAppTheme() {
     bottomSheetTheme: const BottomSheetThemeData(
       backgroundColor: Colors.white,
       surfaceTintColor: Colors.transparent,
+      dragHandleColor: AppColors.border,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.xl)),
+      ),
     ),
   );
 }

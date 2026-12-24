@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/rate_models.dart';
 import '../../services/api_client.dart';
 import '../../services/auth_provider.dart';
@@ -248,17 +249,15 @@ class _RateMasterScreenState extends State<RateMasterScreen> {
                 ),
                 if (_isAdmin) ...[
                   const SizedBox(height: 4),
-                  FilterChipRow<String>(
+                  BusinessToggle<String>(
                     value: _type,
+                    all: 'all',
+                    retail: 'retail',
+                    wholesale: 'wholesale',
                     onChanged: (v) {
                       setState(() => _type = v);
                       _load();
                     },
-                    options: const [
-                      SegmentOption(value: 'all', label: 'All'),
-                      SegmentOption(value: 'retail', label: 'Retail'),
-                      SegmentOption(value: 'wholesale', label: 'Wholesale'),
-                    ],
                   ),
                 ],
               ],

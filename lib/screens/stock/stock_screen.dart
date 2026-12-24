@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 import 'stock_movement_screen.dart';
 import 'package:provider/provider.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/models.dart';
 import '../../services/data_services.dart';
 import '../../services/api_client.dart';
@@ -219,14 +220,11 @@ class _StockScreenState extends State<StockScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (isAdmin) ...[
-                  SegmentedControl<String>(
+                  BusinessToggle<String>(
                     value: _filterType,
-                    dense: true,
-                    options: const [
-                      SegmentOption(value: 'all', label: 'All'),
-                      SegmentOption(value: 'retail', label: 'Retail'),
-                      SegmentOption(value: 'wholesale', label: 'Wholesale'),
-                    ],
+                    all: 'all',
+                    retail: 'retail',
+                    wholesale: 'wholesale',
                     onChanged: (val) {
                       if (val == _filterType) return;
                       setState(() => _filterType = val);

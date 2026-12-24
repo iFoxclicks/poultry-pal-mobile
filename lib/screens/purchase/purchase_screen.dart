@@ -1,5 +1,6 @@
 import 'cutting_rates_screen.dart';
 import 'package:flutter/material.dart';
+import '../../widgets/business_toggle.dart';
 import '../../models/driver_expense_models.dart';
 import '../../models/driver_purchase_models.dart';
 import '../../services/driver_purchase_service.dart';
@@ -283,7 +284,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
       ),
     );
     if (picked != null) {
-      setState(() => _dateFilter = picked);
+      if (mounted) setState(() => _dateFilter = picked);
     }
   }
 
@@ -525,15 +526,13 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             Align(
               alignment: Alignment.centerLeft,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 280),
-                child: SegmentedControl<String>(
-                  value: _scope,
-                  onChanged: _changeScope,
-                  options: const [
-                    SegmentOption(value: 'retail', label: 'Retail'),
-                    SegmentOption(value: 'wholesale', label: 'Wholesale'),
-                  ],
-                ),
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: BusinessToggle<String>(
+                         value: _scope,
+                         retail: 'retail',
+                         wholesale: 'wholesale',
+                         onChanged: _changeScope,
+                       ),
               ),
             ),
             const SizedBox(height: 12),
@@ -2153,7 +2152,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       locale: const Locale('en', 'GB'),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _dateIso = _isoFromDate(picked);
       _toIso = _nextDay(_dateIso);
       _repriceNewBill();
@@ -2186,7 +2185,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
       locale: const Locale('en', 'GB'),
     );
     if (picked == null) return;
-    setState(() {
+    if (mounted) setState(() {
       _toIso = _isoFromDate(picked);
       _repriceNewBill();
     });

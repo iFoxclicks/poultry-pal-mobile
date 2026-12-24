@@ -6,7 +6,10 @@ import '../../services/data_services.dart';
 
 /// Salary advances, read-only (mirrors the web Employees > Advances tab).
 class AdvancesScreen extends StatefulWidget {
-  const AdvancesScreen({super.key});
+  const AdvancesScreen({super.key, this.business});
+
+  /// Admin's Retail / Wholesale choice; null for other roles (server-scoped).
+  final String? business;
 
   @override
   State<AdvancesScreen> createState() => _AdvancesScreenState();
@@ -30,6 +33,12 @@ class _AdvancesScreenState extends State<AdvancesScreen> {
       final list = [
         for (final a in res['advances'] as List) Map<String, dynamic>.from(a)
       ];
+      if (widget.business != null) {
+        final staff =
+            await EmployeeService.getEmployees(type: widget.business);
+        final ids = staff.map((e) => e.id).toSet();
+        list.removeWhere((a) => !ids.contains(a['employeeId']));
+      }
       if (!mounted) return;
       setState(() {
         _all = list;
