@@ -103,8 +103,9 @@ class ApiClient {
       body: jsonEncode(body),
     );
     // Used by the draft queue so a dead connection fails fast instead of hanging.
-    if (timeout != null) req = req.timeout(timeout);
-    return _handle(await req);
+    return _handle(timeout != null
+        ? await req.timeout(timeout)
+        : await _limit(req, _writeTimeout));
   }
 
   static Future<dynamic> patch(String path, Map<String, dynamic> body,

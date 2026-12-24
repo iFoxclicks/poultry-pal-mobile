@@ -1275,7 +1275,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
           noOfTare: it.noOfTare,
           netWeight: it.kg,
           rate: rate,
-          amount: it.kg * rate,
+          amount: (it.kg * rate).roundToDouble(),
         ));
       } else if (!entryFilled) {
         // First row that still needs a type / rate opens in the entry fields.
@@ -1649,7 +1649,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     // The purchase's Paper Rate wins over the Rate Master.
     final paper = _isEdit ? 0.0 : _paperRate;
     if (paper > 0) {
-      _rate.text = _qty(paper);
+      // Rate +/- applies on top of the Paper Rate too (same as the web).
+      _rate.text = _qty(_r2(paper + asDouble(_adjust.text)));
       return;
     }
     final rm = _o.rateForStock(_stockId, _iso(_date));
@@ -1720,7 +1721,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         noOfTare: _noOfBox,
         netWeight: live,
         rate: rate,
-        amount: live * rate,
+        amount: (live * rate).roundToDouble(),
       ),
       null
     );

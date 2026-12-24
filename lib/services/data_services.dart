@@ -277,15 +277,10 @@ class AttendanceService {
     });
   }
 
-  /// Upsert — used by the edit sheet and calendar. POSTs when id is empty,
-  /// PATCHes when the record already exists.
+  /// Upsert — used by the edit sheet and calendar. The server creates or
+  /// updates the record for this employee and date.
   static Future<void> upsert(AttendanceRecord record) async {
-    final body = record.toJson();
-    if (record.id.isEmpty) {
-      await ApiClient.post('/attendance', body);
-    } else {
-      await ApiClient.patch('/attendance/${record.id}', body);
-    }
+    await ApiClient.post('/attendance', record.toJson());
   }
 }
 

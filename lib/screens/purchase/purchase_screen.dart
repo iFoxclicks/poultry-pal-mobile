@@ -161,7 +161,7 @@ class _HintPill extends StatelessWidget {
             Text(
               text,
               style: const TextStyle(
-                fontSize: 11,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: AppColors.primary,
               ),
@@ -418,7 +418,7 @@ class _PurchaseScreenState extends State<PurchaseScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(label,
-                  style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+                  style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
               const SizedBox(height: 4),
               Text(value,
                   maxLines: 1,
@@ -1178,7 +1178,7 @@ class _DropdownWithAddState extends State<_DropdownWithAdd> {
   @override
   Widget build(BuildContext context) {
     const labelStyle = TextStyle(
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: FontWeight.w600,
       letterSpacing: 0.2,
       color: AppColors.textSecondary,
@@ -1396,7 +1396,7 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
         : opts.where((o) => o.toLowerCase().contains(q)).toList();
 
     const labelStyle = TextStyle(
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: FontWeight.w600,
       letterSpacing: 0.2,
       color: AppColors.textSecondary,
@@ -1415,7 +1415,7 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
               Text(
                 '${selected.length} selected',
                 style: const TextStyle(
-                    fontSize: 10,
+                    fontSize: 11.5,
                     fontWeight: FontWeight.w700,
                     color: AppColors.primary),
               ),
@@ -1509,7 +1509,7 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
                           ),
                           child: const Text('Clear all',
                               style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 12,
                                   fontWeight: FontWeight.w700,
                                   color: AppColors.danger)),
                         ),
@@ -1655,7 +1655,7 @@ class _MultiSelectWithAddState extends State<_MultiSelectWithAdd> {
           children: [
             Text(label,
                 style: const TextStyle(
-                    fontSize: 11,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: AppColors.primary)),
             const SizedBox(width: 4),
@@ -2482,7 +2482,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
     Widget stat(String k, String v, {Color? c}) => Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(k,
-                style: const TextStyle(fontSize: 10.5, color: AppColors.textMuted)),
+                style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
             const SizedBox(height: 2),
             Text(v,
                 style: TextStyle(
@@ -2543,7 +2543,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                       ? 'Required: enter each weighing as Box | Load Wt and the Total Birds.'
                       : 'Enter each weighing as Box | Load Wt, like the paper bill.',
                   style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 12,
                       color: needs ? AppColors.danger : AppColors.textMuted)),
             ),
         ]),
@@ -2654,7 +2654,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w700,
               color: active ? AppColors.primary : AppColors.textMuted,
             ),
@@ -2691,7 +2691,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w700,
               color: active ? AppColors.primary : AppColors.textMuted,
             ),
@@ -2910,7 +2910,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                       const Expanded(
                         child: Text('Paid from their own account',
                             style: TextStyle(
-                                fontSize: 11.5, color: AppColors.textMuted)),
+                                fontSize: 12, color: AppColors.textMuted)),
                       ),
                       TextButton(
                         onPressed: () =>
@@ -3016,7 +3016,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                         padding: EdgeInsets.only(top: 2),
                         child: Text('Insufficient balance',
                             style: TextStyle(
-                                fontSize: 11.5, color: AppColors.danger)),
+                                fontSize: 12, color: AppColors.danger)),
                       ),
                   ],
       ];
@@ -3050,7 +3050,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         Row(children: [
           const Text('Discount',
               style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                   color: AppColors.textSecondary)),
           const SizedBox(width: 8),
@@ -3068,7 +3068,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
             padding: const EdgeInsets.only(top: 4, left: 2),
             child: Text('= ${_money(_lineDiscountAmount(l))}',
                 style:
-                    const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+                    const TextStyle(fontSize: 12, color: AppColors.textMuted)),
           ),
       ],
     );
@@ -3089,7 +3089,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
         if (l.discountMode == 'perKg' && l.discV > 0) ...[
           const SizedBox(width: 8),
           Text('(after ${_money(_lineDiscountAmount(l))} discount)',
-              style: const TextStyle(fontSize: 11, color: AppColors.textMuted)),
+              style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
         ],
         const Spacer(),
         Text(_money(_net(l)),
@@ -3343,7 +3343,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   widthFactor: 1,
                   child: Text('AUTO',
                       style: TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: AppColors.primary)),
                 ),
@@ -3372,7 +3372,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
               children: [
                 Text(k,
                     style: const TextStyle(
-                        fontSize: 10.5, color: AppColors.textMuted)),
+                        fontSize: 11.5, color: AppColors.textMuted)),
                 Text(v,
                     style: const TextStyle(
                         fontSize: 14, fontWeight: FontWeight.w800)),
@@ -3522,7 +3522,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                     child: Text(
                       '${i + 1}',
                       style: const TextStyle(
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: FontWeight.w800,
                           color: AppColors.primary),
                     ),
@@ -3531,7 +3531,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
                   const Text(
                     'ITEM',
                     style: TextStyle(
-                      fontSize: 11,
+                      fontSize: 12,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 0.5,
                       color: AppColors.textSecondary,
@@ -3823,7 +3823,7 @@ class _PurchaseFormPageState extends State<PurchaseFormPage> {
               children: [
                 const Text('Total',
                     style: TextStyle(
-                        fontSize: 11, color: AppColors.textMuted)),
+                        fontSize: 12, color: AppColors.textMuted)),
                 Text(
                   _money(_grand),
                   style: const TextStyle(

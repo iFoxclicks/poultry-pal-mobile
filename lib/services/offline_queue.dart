@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -21,6 +22,36 @@ class OfflineQueue {
   static final ValueNotifier<int> failed = ValueNotifier<int>(0);
   static bool _syncing = false;
 
+  static String? _owner;
+
+  /// Entries belong to the driver who typed them. Entries queued before this
+  /// was added have no owner and go to whoever is logged in.
+  static void setOwner(String? id) {
+    _owner = id;
+    unawaited(refreshCounts());
+  }
+
+  static bool _mine(Map<String, dynamic> x) =>
+      _owner != null && (x['owner'] == null || x['owner'] == _owner);
+
+  // One read-modify-write at a time, so a sync never overwrites a new entry.
+  static Future<void> _tail = Future<void>.value();
+
+  static Future<void> _change(void Function(List<Map<String, dynamic>>) edit) {
+    final next = _tail.then((_) async {
+      final items = await _load();
+      edit(items);
+      await _save(items);
+    });
+    _tail = next.catchError((_) {});
+    return next;
+  }
+
+  static Future<void> _persist(Map<String, dynamic> it) => _change((items) {
+        final i = items.indexWhere((x) => x['id'] == it['id']);
+        if (i >= 0) items[i] = it;
+      });
+
   static Future<List<Map<String, dynamic>>> _load() async {
     final raw = await OfflineStore.read(_file);
     return raw is List ? raw.whereType<Map<String, dynamic>>().toList() : <Map<String, dynamic>>[];
@@ -28,12 +59,12 @@ class OfflineQueue {
 
   static Future<void> _save(List<Map<String, dynamic>> items) async {
     await OfflineStore.write(_file, items);
-    pending.value = items.where((x) => x['failed'] != true).length;
-    failed.value = items.where((x) => x['failed'] == true).length;
+    pending.value = items.where((x) => _mine(x) && x['failed'] != true).length;
+    failed.value = items.where((x) => _mine(x) && x['failed'] == true).length;
   }
 
   /// Call once when the driver home opens so the banner shows what is waiting.
-  static Future<void> refreshCounts() async => _save(await _load());
+  static Future<void> refreshCounts() => _change((_) {});
 
   /// True when [e] means "no network" (as opposed to the server refusing the entry).
   static bool isOffline(Object e) => e is! ApiException || e.temporary;
@@ -49,8 +80,8 @@ class OfflineQueue {
     Map<String, Uint8List> odometers = const {},
     Map<int, List<Uint8List>> itemSlips = const {},
   }) async {
-    final items = await _load();
-    items.add({
+    final entry = <String, dynamic>{
+      'owner': _owner,
       'id': key,
       'kind': kind,
       'body': body,
@@ -61,8 +92,8 @@ class OfflineQueue {
           e.key.toString(): [for (final s in e.value) base64Encode(s)]
       },
       'createdAt': DateTime.now().toIso8601String(),
-    });
-    await _save(items);
+    };
+    await _change((items) => items.add(entry));
   }
 
   /// Sends everything that is waiting. Returns how many entries were delivered.
@@ -72,8 +103,10 @@ class OfflineQueue {
     var sent = 0;
     try {
       final items = await _load();
-      for (final it in List<Map<String, dynamic>>.from(items)) {
-        if (it['failed'] == true) continue;
+      final owner = _owner;
+      for (final it in items) {
+        if (_owner != owner) break; // another user logged in meanwhile
+        if (!_mine(it) || it['failed'] == true) continue;
         final kind = it['kind'] as String;
         final body = Map<String, dynamic>.from(it['body'] as Map);
         try {
@@ -84,43 +117,38 @@ class OfflineQueue {
                 ? await DriverPurchaseService.submit(body, key: it['id'].toString())
                 : await DriverSaleService.submit(body, key: it['id'].toString());
             it['serverId'] = serverId;
-            await _save(items);
+            await _persist(it);
           }
           // Step 2: photos (each removed from the queue once uploaded).
           final slips = (it['slips'] as List).cast<String>();
           while (slips.isNotEmpty && serverId.isNotEmpty) {
             await DriverSlipService.upload(kind, serverId, base64Decode(slips.first));
             slips.removeAt(0);
-            await _save(items);
+            await _persist(it);
           }
           // Step 2b: item-specific slips
           final itemSlipsMap = Map<String, dynamic>.from(it['itemSlips'] as Map? ?? {});
           for (final itemIndex in itemSlipsMap.keys.toList()) {
             final itemSlipList = (itemSlipsMap[itemIndex] as List).cast<String>();
-            final slipIds = <String>[];
             while (itemSlipList.isNotEmpty && serverId.isNotEmpty) {
               final id = await DriverSlipService.upload(kind, serverId, base64Decode(itemSlipList.first), label: 'item_slip');
-              slipIds.add(id);
-              itemSlipList.removeAt(0);
-              await _save(items);
-            }
-            // Update the item in the body with the slip IDs
-            if (slipIds.isNotEmpty) {
+              // Record the photo's id at once, so a dropped network can't lose it.
               final idx = int.tryParse(itemIndex) ?? 0;
               final itemsList = body['items'] as List? ?? [];
               if (idx < itemsList.length) {
                 final itemMap = Map<String, dynamic>.from(itemsList[idx] as Map);
-                itemMap['slipIds'] = slipIds;
+                itemMap['slipIds'] = [...?(itemMap['slipIds'] as List?), id];
                 itemsList[idx] = itemMap;
-                body['items'] = itemsList;
                 it['body'] = body;
-                await _save(items);
               }
+              itemSlipList.removeAt(0);
+              it['itemSlips'] = itemSlipsMap;
+              await _persist(it);
             }
             if (itemSlipList.isEmpty) {
               itemSlipsMap.remove(itemIndex);
               it['itemSlips'] = itemSlipsMap;
-              await _save(items);
+              await _persist(it);
             }
           }
           // Step 2c: link the uploaded item photos to their items on the server.
@@ -133,7 +161,7 @@ class OfflineQueue {
               await DriverSaleService.update(serverId, body);
             }
             it['slipsLinked'] = true;
-            await _save(items);
+            await _persist(it);
           }
           final odo = Map<String, dynamic>.from(it['odo'] as Map);
           for (final label in odo.keys.toList()) {
@@ -143,16 +171,18 @@ class OfflineQueue {
             }
             odo.remove(label);
             it['odo'] = odo;
-            await _save(items);
+            await _persist(it);
           }
-          items.removeWhere((x) => x['id'] == it['id']);
-          await _save(items);
+          await _change((all) => all.removeWhere((x) => x['id'] == it['id']));
           sent++;
         } catch (e) {
-          if (isOffline(e)) break; // still no network: try again later
+          // No network or login expired: stop and try again later.
+          if (isOffline(e) || (e is ApiException && e.statusCode == 401)) break;
+          // Server fault: keep this entry waiting and carry on with the rest.
+          if (e is ApiException && (e.statusCode ?? 0) >= 500) continue;
           it['failed'] = true;
           it['error'] = e.toString();
-          await _save(items);
+          await _persist(it);
         }
       }
     } finally {
@@ -162,9 +192,6 @@ class OfflineQueue {
   }
 
   /// Removes entries the server refused.
-  static Future<void> discardFailed() async {
-    final items = await _load();
-    items.removeWhere((x) => x['failed'] == true);
-    await _save(items);
-  }
+  static Future<void> discardFailed() => _change(
+      (items) => items.removeWhere((x) => _mine(x) && x['failed'] == true));
 }

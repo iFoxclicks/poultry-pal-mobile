@@ -169,7 +169,7 @@ class _InterChannelScreenState extends State<InterChannelScreen> {
   }
 
   Future<void> _reject(InterChannelDraft d) async {
-    final ctrl = TextEditingController();
+    var reason = '';
     final other = d.isWholesaleToRetail ? 'wholesale' : 'retail';
     final ok = await showDialog<bool>(
       context: context,
@@ -187,7 +187,7 @@ class _InterChannelScreenState extends State<InterChannelScreen> {
             ),
             const SizedBox(height: 12),
             TextField(
-              controller: ctrl,
+              onChanged: (v) => reason = v,
               decoration: const InputDecoration(hintText: 'Reason (optional)'),
             ),
           ],
@@ -201,8 +201,6 @@ class _InterChannelScreenState extends State<InterChannelScreen> {
         ],
       ),
     );
-    final reason = ctrl.text;
-    ctrl.dispose();
     if (ok != true) return;
     if (mounted) setState(() => _busyId = d.id);
     try {

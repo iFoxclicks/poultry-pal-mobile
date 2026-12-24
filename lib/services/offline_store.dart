@@ -23,7 +23,10 @@ class OfflineStore {
   static Future<void> write(String name, dynamic data) async {
     try {
       final f = await _file(name);
-      await f.writeAsString(jsonEncode(data), flush: true);
+      // Write a copy, then swap it in: a killed app can't leave half a file.
+      final tmp = File('${f.path}.tmp');
+      await tmp.writeAsString(jsonEncode(data), flush: true);
+      await tmp.rename(f.path);
     } catch (_) {
       // Best effort: a failed cache write must never break the app.
     }

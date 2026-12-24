@@ -214,6 +214,8 @@ class Employee {
   final String designation;
   final String status;
   final double salary;
+  /// Own shift timing; null = the business shift.
+  final Map<String, dynamic>? shift;
 
   Employee({
     required this.id,
@@ -222,6 +224,7 @@ class Employee {
     required this.designation,
     required this.status,
     this.salary = 0,
+    this.shift,
   });
 
   factory Employee.fromJson(Map<String, dynamic> json) {
@@ -232,6 +235,9 @@ class Employee {
       designation: asString(json['designation']),
       status: asString(json['status'], 'Active'),
       salary: asDouble(json['salary']),
+      shift: json['shift'] is Map
+          ? Map<String, dynamic>.from(json['shift'] as Map)
+          : null,
     );
   }
 }

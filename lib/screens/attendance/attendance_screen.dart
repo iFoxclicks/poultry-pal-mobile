@@ -133,6 +133,10 @@ class ShiftConfig {
   }
 }
 
+/// The employee's own shift wins over the business shift (same as the web).
+ShiftConfig _shiftFor(Employee? emp, ShiftConfig business) =>
+    emp?.shift == null ? business : ShiftConfig.fromJson(emp!.shift!);
+
 /// Auto-compute Present / Late / Half Day from check-in/out vs shift.
 String _autoStatus(String checkIn, String? checkOut, ShiftConfig cfg) {
   if (checkIn.isEmpty) return 'Present';
@@ -373,7 +377,7 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
 
     setState(() => _actionEmployeeId = emp.id);
     try {
-      final status = _autoStatus(_nowHHmm(), null, _shift);
+      final status = _autoStatus(_nowHHmm(), null, _shiftFor(emp, _shift));
       await AttendanceService.checkIn(
         emp.id,
         isHoliday: result.isHoliday,
@@ -399,7 +403,8 @@ class _AttendanceScreenState extends State<AttendanceScreen> {
       if (existing != null && existing.checkIn.isNotEmpty) {
         final now = _nowHHmm();
         // Auto-calculate new status based on worked hours
-        final newStatus = _autoStatus(existing.checkIn, now, _shift);
+        final newStatus = _autoStatus(existing.checkIn, now,
+            _shiftFor(_employees.where((e) => e.id == employeeId).firstOrNull, _shift));
 
         await AttendanceService.checkOut(employeeId, date: _date);
         // Update the status to the newly calculated one
@@ -1565,9 +1570,10 @@ class _EditAttendanceSheetState extends State<_EditAttendanceSheet> {
       }
       if (_checkIn.isNotEmpty && _checkOut.isNotEmpty) {
         final mins = _toMinutes(_checkOut) - _toMinutes(_checkIn);
-        if (mins > 0) _hours = (mins ~/ 60).toString();
+        if (mins > 0) _hours = (mins / 60).round().toString();
       }
-      _status = _autoStatus(_checkIn, _checkOut, widget.shift);
+      _status = _autoStatus(
+          _checkIn, _checkOut, _shiftFor(widget.employee, widget.shift));
     });
   }
 

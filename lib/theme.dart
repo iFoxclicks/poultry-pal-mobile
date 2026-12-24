@@ -144,8 +144,8 @@ class AppText {
   );
 
   static const pageSubtitle = TextStyle(
-    fontSize: 12.5,
-    color: AppColors.textMuted,
+    fontSize: 13,
+    color: AppColors.textSecondary,
   );
 }
 
@@ -200,8 +200,8 @@ ThemeData buildAppTheme() {
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,
-      fillColor: AppColors.bgPage,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      fillColor: Colors.white,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
         borderSide: const BorderSide(color: AppColors.border),
@@ -220,6 +220,7 @@ ThemeData buildAppTheme() {
     ),
     elevatedButtonTheme: ElevatedButtonThemeData(
       style: ElevatedButton.styleFrom(
+        minimumSize: const Size(64, 48),
         backgroundColor: AppColors.primary,
         foregroundColor: Colors.white,
         disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.4),
@@ -234,10 +235,20 @@ ThemeData buildAppTheme() {
     ),
     outlinedButtonTheme: OutlinedButtonThemeData(
       style: OutlinedButton.styleFrom(
+        minimumSize: const Size(64, 48),
         foregroundColor: AppColors.primary,
         side: const BorderSide(color: AppColors.border, width: 1.2),
         padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
         textStyle: GoogleFonts.poppins(fontSize: 15, fontWeight: FontWeight.w600),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(64, 48),
+        textStyle: GoogleFonts.poppins(fontSize: 14.5, fontWeight: FontWeight.w600),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
@@ -298,7 +309,7 @@ ThemeData buildAppTheme() {
       labelTextStyle: WidgetStateProperty.resolveWith((states) {
         final selected = states.contains(WidgetState.selected);
         return GoogleFonts.poppins(
-          fontSize: 11.5,
+          fontSize: 12,
           fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           color: selected ? AppColors.primaryDark : AppColors.textMuted,
         );
