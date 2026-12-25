@@ -204,6 +204,7 @@ class _ReceiptsPaymentsScreenState extends State<ReceiptsPaymentsScreen> {
           amount: savedAmount,
           refNo: result['refNo'],
           narration: result['narration'],
+          accountId: result['accountId'],
         );
       } else {
         final voucherId = await VoucherService.createVoucher(
@@ -1450,7 +1451,9 @@ class _VoucherFormPageState extends State<VoucherFormPage> {
     _partyName = e?.party ?? widget.prefill?.party;
     _accountId = e?.accountId;
 
-    if (_accountId == null && widget.accounts.isNotEmpty) {
+    if (e != null && !widget.accounts.any((a) => a.id == _accountId)) {
+      _accountId = null; // no saved account, or it was deleted
+    } else if (_accountId == null && widget.accounts.isNotEmpty) {
       _accountId = widget.accounts.first.id;
     }
   }

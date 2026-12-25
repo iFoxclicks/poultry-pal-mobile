@@ -1286,7 +1286,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         _load.text = it.loadWeight > 0 ? _qty(it.loadWeight) : (it.kg > 0 ? _qty(it.kg) : '');
         _box.text = it.emptyWeight > 0 ? _qty(it.emptyWeight) : '';
         _noOfBox = it.noOfTare;
-        _rate.text = rate > 0 ? _qty(rate) : '';
+        _rate.text = rm > 0 ? _qty(rm) : ''; // base rate; Rate +/- is added on top
         if (st == null || rate <= 0) needAttention.add(it.itemName);
       } else {
         needAttention.add(it.itemName);
@@ -1650,12 +1650,12 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     final paper = _isEdit ? 0.0 : _paperRate;
     if (paper > 0) {
       // Rate +/- applies on top of the Paper Rate too (same as the web).
-      _rate.text = _qty(_r2(paper + asDouble(_adjust.text)));
+      _rate.text = _qty(paper);
       return;
     }
     final rm = _o.rateForStock(_stockId, _iso(_date));
     if (rm > 0) {
-      _rate.text = _qty(_r2(rm + asDouble(_adjust.text)));
+      _rate.text = _qty(rm);
     }
   }
 
@@ -1671,7 +1671,8 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       final c = _o.customerByName(v);
       _adjust.clear();
       if (c != null) _fillAdjust();
-      _syncRate();
+      // On edit, keep the entered base rate; only the Rate +/- follows the customer.
+      if (!_isEdit) _syncRate();
     });
   }
 
@@ -1701,11 +1702,17 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       _load.text.trim().isNotEmpty ||
       _box.text.trim().isNotEmpty;
 
+  /// The Rate box holds the base rate (as on the web); this is what gets billed.
+  double get _finalRate {
+    final base = asDouble(_rate.text);
+    return base > 0 ? _r2(base + asDouble(_adjust.text)) : 0;
+  }
+
   /// Builds the line being typed. Returns an error text when it is incomplete.
   (WsTypeLine?, String?) _buildLine() {
     final birds = asDouble(_birds.text);
     final live = _live ?? 0;
-    final rate = asDouble(_rate.text);
+    final rate = _finalRate;
     if (birds <= 0 || live <= 0) return (null, 'Please enter both Birds count and Live Weight');
     if (rate <= 0) return (null, 'Please enter a valid Rate per kg');
     final st = _o.stockById(_stockId);
@@ -1958,7 +1965,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
     final live = _live;
     final rm = _o.rateForStock(_stockId, _iso(_date));
     final adj = asDouble(_adjust.text);
-    final amount = (live ?? 0) * asDouble(_rate.text);
+    final amount = (live ?? 0) * _finalRate;
     final stockIds = {for (final s in _o.stock) s.id};
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       DropdownButtonFormField<String>(
@@ -2010,10 +2017,7 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
       const SizedBox(height: 12),
       Row(children: [
         Expanded(
-          child: _numField(_adjust, 'Rate +/-', onChanged: (_) {
-            _syncRate();
-            setState(() {});
-          }),
+          child: _numField(_adjust, 'Rate +/-', onChanged: (_) => setState(() {})),
         ),
         const SizedBox(width: 10),
         Expanded(child: _numField(_rate, 'Rate (₹/kg)', onChanged: (_) => setState(() {}))),
@@ -2022,9 +2026,11 @@ class _WholesaleAccountantFormPageState extends State<WholesaleAccountantFormPag
         Padding(
           padding: const EdgeInsets.only(top: 4),
           child: Text(
-            rm > 0
-                ? 'Rate Master ₹${_qty(rm)} ${adj < 0 ? '−' : '+'} ₹${_qty(adj.abs())} = ₹${_qty(_r2(rm + adj))}'
-                : 'No Rate Master rate for this type on/before this date — enter the rate manually.',
+            _finalRate > 0
+                ? 'Billed rate: ₹${_qty(asDouble(_rate.text))} ${adj < 0 ? '−' : '+'} ₹${_qty(adj.abs())} = ₹${_qty(_finalRate)}'
+                : rm > 0
+                    ? 'Enter the base rate. Rate +/- is added to it.'
+                    : 'No Rate Master rate for this type on/before this date — enter the base rate manually.',
             style: const TextStyle(fontSize: 11, color: AppColors.textMuted),
           ),
         ),

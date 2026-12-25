@@ -384,8 +384,10 @@ class VoucherService {
     double? amount,
     String? refNo,
     String? narration,
+    String? accountId,
   }) async {
     await ApiClient.patch('/vouchers/$id', {
+      if (accountId != null && accountId.isNotEmpty) 'accountId': accountId,
       if (date != null) 'date': date,
       if (party != null) 'party': party,
       if (amount != null) 'amount': amount,
